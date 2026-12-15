@@ -1,0 +1,9 @@
+# Zig build outputs.
+zig-out/
+.zig-cache/
+zig-pkg/
+# Local working notes; never part of the shipped tree.
+local/
+plan/
+# macOS metadata.
+.DS_Store
