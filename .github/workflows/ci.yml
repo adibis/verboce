@@ -20,3 +20,4 @@ jobs:
       - run: zig fmt --check build.zig src tests
       - run: zig build test --summary all
       - run: zig build
+      - run: zig build smoke

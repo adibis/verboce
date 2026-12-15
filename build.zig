@@ -36,4 +36,28 @@ pub fn build(b: *std.Build) void {
     }
     const run_tests = b.addRunArtifact(b.addTest(.{ .root_module = test_mod }));
     b.step("test", "Run unit tests").dependOn(&run_tests.step);
+
+    const wasm_target = b.resolveTargetQuery(.{ .cpu_arch = .wasm32, .os_tag = .freestanding });
+    const wasm_core = b.createModule(.{
+        .root_source_file = b.path("src/root.zig"),
+        .target = wasm_target,
+        .optimize = .ReleaseSmall,
+    });
+    const wasm = b.addExecutable(.{
+        .name = "rnic-sim",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("src/wasm.zig"),
+            .target = wasm_target,
+            // A page downloads this, so it is built small whatever the mode.
+            .optimize = .ReleaseSmall,
+            .imports = &.{.{ .name = "rnic_sim", .module = wasm_core }},
+        }),
+    });
+    wasm.entry = .disabled;
+    wasm.rdynamic = true;
+    b.installArtifact(wasm);
+
+    const smoke = b.addSystemCommand(&.{ "node", "tests/wasm_smoke.mjs" });
+    smoke.step.dependOn(b.getInstallStep());
+    b.step("smoke", "Drive the built WASM module from Node").dependOn(&smoke.step);
 }

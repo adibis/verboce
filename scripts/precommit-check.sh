@@ -77,6 +77,7 @@ run 'pins' sh scripts/check-pins.sh
 run 'formatting' zig fmt --check build.zig src tests
 run 'unit tests' zig build test
 run 'build' zig build
+run 'wasm smoke test' zig build smoke
 
 if (( errors > 0 )); then
     echo "$errors FAIL, do not commit"

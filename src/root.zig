@@ -15,4 +15,5 @@ pub const requester = @import("requester.zig");
 pub const ring = @import("ring.zig");
 pub const session = @import("session.zig");
 pub const sim = @import("sim.zig");
+pub const snapshot = @import("snapshot.zig");
 pub const trace = @import("trace.zig");
