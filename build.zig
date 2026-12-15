@@ -57,6 +57,12 @@ pub fn build(b: *std.Build) void {
     wasm.rdynamic = true;
     b.installArtifact(wasm);
 
+    // Everything the page needs, in one directory a site can copy as it is.
+    const web = b.step("web", "Gather the page, the module and the examples in zig-out/web");
+    web.dependOn(&b.addInstallArtifact(wasm, .{ .dest_dir = .{ .override = .{ .custom = "web" } } }).step);
+    web.dependOn(&b.addInstallDirectory(.{ .source_dir = b.path("web"), .install_dir = .prefix, .install_subdir = "web" }).step);
+    web.dependOn(&b.addInstallDirectory(.{ .source_dir = b.path("examples"), .install_dir = .prefix, .install_subdir = "web/examples" }).step);
+
     const smoke = b.addSystemCommand(&.{ "node", "tests/wasm_smoke.mjs" });
     smoke.step.dependOn(b.getInstallStep());
     b.step("smoke", "Drive the built WASM module from Node").dependOn(&smoke.step);
