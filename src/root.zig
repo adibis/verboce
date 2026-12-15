@@ -1,0 +1,7 @@
+// SPDX-License-Identifier: MIT
+
+//! Public surface of the simulator core. The core allocates nothing and
+//! touches no operating system interface, so the same code runs under the
+//! unit tests and in a browser.
+
+pub const psn = @import("psn.zig");

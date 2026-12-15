@@ -1,0 +1,4 @@
+{
+  "_note": "Machine-readable pins. One line per tool so check-pins.sh and CI can read them without jq.",
+  "zig_version": "0.17.1"
+}
