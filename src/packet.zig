@@ -78,6 +78,7 @@ pub const Syndrome = enum(u8) {
     sequence_error = 0x60,
     invalid_request = 0x61,
     remote_access_error = 0x62,
+    remote_operation_error = 0x63,
 };
 
 pub const Packet = struct {
