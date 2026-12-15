@@ -6,8 +6,7 @@ const completion = @import("rnic_sim").completion;
 const expectEqual = std.testing.expectEqual;
 
 test "entries come out in order across the ring's wrap" {
-    var q: completion.Queue = undefined;
-    q.reset(completion.max_entries);
+    var q: completion.Queue = .{ .capacity = completion.max_entries };
     for (0..100) |i| {
         try std.testing.expect(q.push(.{ .work_id = @intCast(i) }));
         try expectEqual(@as(u32, @intCast(i)), q.pop().?.work_id);
@@ -16,8 +15,7 @@ test "entries come out in order across the ring's wrap" {
 }
 
 test "an overrun queue loses entries and stays overrun after a drain" {
-    var q: completion.Queue = undefined;
-    q.reset(2);
+    var q: completion.Queue = .{ .capacity = 2 };
     _ = q.push(.{ .work_id = 1 });
     _ = q.push(.{ .work_id = 2 });
     try expectEqual(false, q.push(.{ .work_id = 3 }));

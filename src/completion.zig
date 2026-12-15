@@ -6,6 +6,8 @@
 //! does not fit is lost and the queue stays marked as overrun; the owner of
 //! the queue pair is expected to take that pair to its error state.
 
+const Ring = @import("ring.zig").Ring;
+
 pub const max_entries = 32;
 
 pub const Status = enum {
@@ -16,6 +18,7 @@ pub const Status = enum {
     local_length_error,
     remote_access_error,
     remote_invalid_request,
+    remote_operation_error,
     retry_exceeded,
     rnr_retry_exceeded,
     /// Never attempted to the end: the queue pair failed first.
@@ -33,45 +36,22 @@ pub const Entry = struct {
 };
 
 pub const Queue = struct {
-    entries: [max_entries]Entry,
+    entries: Ring(Entry, max_entries) = .{},
     capacity: u32,
-    head: u32,
-    count: u32,
-    lost: u32,
-
-    pub fn reset(self: *Queue, capacity: u32) void {
-        self.* = .{
-            .entries = @splat(.{}),
-            .capacity = capacity,
-            .head = 0,
-            .count = 0,
-            .lost = 0,
-        };
-    }
+    lost: u32 = 0,
 
     /// False when the entry had nowhere to go.
     pub fn push(self: *Queue, entry: Entry) bool {
         // Once overrun the queue takes nothing more, even after software
         // drains it: a gap followed by fresh entries would look healthy.
-        if (self.lost > 0 or self.count == self.capacity) {
+        if (self.lost > 0 or self.entries.count >= self.capacity or !self.entries.push(entry)) {
             self.lost += 1;
             return false;
         }
-        self.entries[(self.head + self.count) % max_entries] = entry;
-        self.count += 1;
         return true;
     }
 
     pub fn pop(self: *Queue) ?Entry {
-        if (self.count == 0) return null;
-        const entry = self.entries[self.head];
-        self.head = (self.head + 1) % max_entries;
-        self.count -= 1;
-        return entry;
-    }
-
-    /// The nth oldest entry still waiting.
-    pub fn at(self: *const Queue, n: u32) Entry {
-        return self.entries[(self.head + n) % max_entries];
+        return self.entries.pop();
     }
 };
