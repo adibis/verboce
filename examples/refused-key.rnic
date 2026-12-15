@@ -1,0 +1,8 @@
+# Host b registered its buffer for reading only. The WRITE is
+# refused, the connection fails, and the work behind it is flushed.
+reg  a.src 1024
+reg  b.dst 1024 read
+
+write a.src b.dst
+write a.src b.dst
+poll  a 2

@@ -1,0 +1,9 @@
+# One RDMA WRITE. Host b's software does nothing at all.
+mtu 1024
+
+reg  a.src 4096
+reg  b.dst 4096 write
+fill a.src count
+
+write a.src b.dst 4096
+poll  a

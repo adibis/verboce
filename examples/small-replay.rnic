@@ -1,0 +1,11 @@
+# The replay buffer holds four packets and the link is long.
+# Host a spends most of its time waiting for room.
+latency 100
+replay  4
+
+reg  a.src 16k
+reg  b.dst 16k write
+fill a.src count
+
+write a.src b.dst
+poll  a

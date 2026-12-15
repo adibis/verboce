@@ -6,5 +6,6 @@ test {
     _ = @import("memory_test.zig");
     _ = @import("psn_test.zig");
     _ = @import("random_test.zig");
+    _ = @import("session_test.zig");
     _ = @import("transport_test.zig");
 }

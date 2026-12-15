@@ -1,0 +1,10 @@
+# The SEND arrives before host b has posted a receive.
+reg  a.src 2048
+reg  b.inbox 4096
+fill a.src count
+
+send a.src
+wait 50
+recv b.inbox
+poll a
+poll b

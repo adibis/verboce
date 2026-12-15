@@ -1,0 +1,9 @@
+# A READ is one request and many answers. The third answer is
+# lost, so host a asks again, but only for the part it misses.
+reg  a.dst 4096
+reg  b.src 4096 read
+fill b.src count
+
+drop b 3
+read a.dst b.src 4096
+poll a
