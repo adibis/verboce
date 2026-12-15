@@ -89,7 +89,10 @@ pub const Memory = struct {
         return if (permitted) null else .not_permitted;
     }
 
+    /// Only for an access that has passed its check. An empty one never had
+    /// to, so its address may be anything.
     pub fn slice(self: *Memory, addr: u32, len: u32) []u8 {
+        if (len == 0) return &.{};
         return self.bytes[addr..][0..len];
     }
 

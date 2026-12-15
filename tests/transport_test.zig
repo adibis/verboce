@@ -219,3 +219,12 @@ test "sequence numbers carry on across the wrap" {
     try h.expectStatus(0, &.{.success});
     try expectEqualSlices(u8, h.bytes(0, 0, 8192), h.bytes(1, 0, 8192));
 }
+
+test "a READ into an address outside memory fails cleanly" {
+    const h = try Harness.create(.{}, 1024);
+    defer h.destroy();
+    h.a.addr = rnic.memory.size + 5000;
+    try h.post(.read, 0, 1024);
+    try h.settle();
+    try h.expectStatus(0, &.{.local_protection_error});
+}
