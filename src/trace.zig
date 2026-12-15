@@ -5,7 +5,8 @@
 //! Only the current step is kept. Stepping backwards re-runs the program, so
 //! older notes can always be produced again.
 
-const Opcode = @import("packet.zig").Opcode;
+const completion = @import("completion.zig");
+const packet = @import("packet.zig");
 const Psn = @import("psn.zig").Psn;
 
 pub const max_notes = 96;
@@ -45,10 +46,14 @@ pub const Note = struct {
     /// Sequence number, work id or key, as fits the kind.
     value: u32 = 0,
     bytes: u32 = 0,
-    opcode: ?Opcode = null,
+    opcode: ?packet.Opcode = null,
+    /// Tells a refusal from an acknowledgement, which share an opcode.
+    syndrome: ?packet.Syndrome = null,
+    /// How the work ended, for a completion.
+    status: ?completion.Status = null,
     flight: u32 = 0,
 
-    pub fn ofPacket(kind: Kind, host: u1, opcode: Opcode, psn: Psn, bytes: u32) Note {
+    pub fn ofPacket(kind: Kind, host: u1, opcode: packet.Opcode, psn: Psn, bytes: u32) Note {
         return .{ .kind = kind, .host = host, .value = psn, .bytes = bytes, .opcode = opcode };
     }
 };

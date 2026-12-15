@@ -1,5 +1,6 @@
-# The data arrives but its acknowledgement does not.
-# Only the timer can find that out.
+# The data arrives, but its
+# acknowledgement does not. Only
+# the timer can find that out.
 reg  a.src 1024
 reg  b.dst 1024 write
 fill a.src 0xA5

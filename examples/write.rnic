@@ -1,4 +1,5 @@
-# One RDMA WRITE. Host b's software does nothing at all.
+# One RDMA WRITE. Host b's
+# software does nothing at all.
 mtu 1024
 
 reg  a.src 4096

@@ -1,5 +1,7 @@
-# The replay buffer holds four packets and the link is long.
-# Host a spends most of its time waiting for room.
+# The replay buffer holds four
+# packets and the link is long.
+# Host a spends most of its time
+# waiting for room.
 latency 100
 replay  4
 

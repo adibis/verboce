@@ -125,6 +125,7 @@ pub const Session = struct {
             .value = f.packet.psn,
             .bytes = f.packet.payload_len,
             .opcode = f.packet.opcode,
+            .syndrome = if (f.packet.opcode == .acknowledge) f.packet.syndrome else null,
             .flight = flight,
         });
         // That packet may have been the last thing a line was waiting on.
@@ -207,7 +208,7 @@ pub const Session = struct {
             },
             .poll => |poll| {
                 const entry = self.sim.hosts[poll.host].completions.pop().?;
-                self.sim.trace.add(.{ .kind = .completion_polled, .host = poll.host, .value = entry.work_id, .bytes = entry.bytes });
+                self.sim.trace.add(.{ .kind = .completion_polled, .host = poll.host, .value = entry.work_id, .bytes = entry.bytes, .status = entry.status });
                 self.polled += 1;
                 if (self.polled < poll.count) {
                     self.ready_at = self.sim.now + 1;

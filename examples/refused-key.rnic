@@ -1,7 +1,11 @@
-# Host b registered its buffer for reading only. The WRITE is
-# refused, the connection fails, and the work behind it is flushed.
+# Host b lets its peer read this
+# buffer, not write it. The WRITE
+# is refused, the connection
+# fails, and the work behind it
+# is flushed.
 reg  a.src 1024
 reg  b.dst 1024 read
+fill a.src 0x5A
 
 write a.src b.dst
 write a.src b.dst

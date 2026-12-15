@@ -1,4 +1,5 @@
-# The SEND arrives before host b has posted a receive.
+# The SEND arrives before host b
+# has posted a receive.
 reg  a.src 2048
 reg  b.inbox 4096
 fill a.src count

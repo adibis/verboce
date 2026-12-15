@@ -1,5 +1,7 @@
-# The second packet is lost. Host b refuses the ones after it
-# with a single NAK, and host a goes back to the gap.
+# The second packet is lost.
+# Host b refuses the ones after
+# it with a single NAK, and host
+# a goes back to the gap.
 reg  a.src 4096
 reg  b.dst 4096 write
 fill a.src count

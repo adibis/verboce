@@ -160,10 +160,10 @@ pub const Sim = struct {
     pub fn complete(self: *Sim, host: u1, entry: completion.Entry) bool {
         const h = &self.hosts[host];
         if (h.completions.push(entry)) {
-            self.trace.add(.{ .kind = .completion_written, .host = host, .value = entry.work_id, .bytes = entry.bytes });
+            self.trace.add(.{ .kind = .completion_written, .host = host, .value = entry.work_id, .bytes = entry.bytes, .status = entry.status });
             return true;
         }
-        self.trace.add(.{ .kind = .completion_lost, .host = host, .value = entry.work_id });
+        self.trace.add(.{ .kind = .completion_lost, .host = host, .value = entry.work_id, .status = entry.status });
         self.failPair(host, .{});
         return false;
     }
@@ -211,6 +211,7 @@ pub const Sim = struct {
     fn noteFlight(self: *Sim, kind: trace.Kind, host: u1, p: packet.Packet, id: u32) void {
         var note: trace.Note = .ofPacket(kind, host, p.opcode, p.psn, p.payload_len);
         note.flight = id;
+        if (p.opcode == .acknowledge) note.syndrome = p.syndrome;
         self.trace.add(note);
     }
 };
