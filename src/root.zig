@@ -4,5 +4,6 @@
 //! touches no operating system interface, so the same code runs under the
 //! unit tests and in a browser.
 
+pub const completion = @import("completion.zig");
 pub const memory = @import("memory.zig");
 pub const psn = @import("psn.zig");
