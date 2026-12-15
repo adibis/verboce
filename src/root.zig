@@ -5,5 +5,7 @@
 //! unit tests and in a browser.
 
 pub const completion = @import("completion.zig");
+pub const link = @import("link.zig");
 pub const memory = @import("memory.zig");
+pub const packet = @import("packet.zig");
 pub const psn = @import("psn.zig");
