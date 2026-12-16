@@ -85,6 +85,7 @@ export class Stage {
     const before = this.states[beat ? beat.from : 0];
     const walk = beat && !resting ? beat.walk : { host: 0, stages: [], peak: null, faults: new Set() };
     const gap = STAGE_MS * tempo;
+    this.sizes = new Map();
     // When each block lights: in the order the beat first reaches it.
     const lights = new Map();
     for (const id of walk.stages.flat()) if (!lights.has(id)) lights.set(id, lights.size * gap);
@@ -204,7 +205,8 @@ export class Stage {
       const [start, stop] = hop === "to_switch" ? CABLES.near : CABLES.far;
       const middle = !this.narrow ? (start + stop) / 2 : hop === "to_switch" ? start + 22 : stop - 22;
       const name = ({ kind, psn }) => (kind === "congestion_notification" ? "CNP" : kind === "acknowledge" ? `ACK ${psn}` : psn === undefined ? kind : String(psn));
-      const says = lost.length > 2 ? `${lost.length} lost` : `${lost.map(name).join(", ")} lost`;
+      // No room for a name on a small screen; the sentence gives it.
+      const says = this.narrow ? "lost" : lost.length > 2 ? `${lost.length} lost` : `${lost.map(name).join(", ")} lost`;
       const wide = says.length * 7 + 16;
       return svg("g", { class: "rs-lost", transform: `translate(${mirror(Number(from), middle)} ${hop === "to_switch" ? CABLES.out : CABLES.in})` },
         svg("path", { d: "M-7 -7l14 14M7 -7l-14 14" }), svg("rect", { x: -wide / 2, y: 18, width: wide, height: 25, rx: 5 }), text(0, 35, says, null, "middle"));
@@ -231,8 +233,13 @@ export class Stage {
       list.sort((p, q) => p.done - q.done || q.f.id - p.f.id);
       const room = stop - start - 8;
       const each = list.length * 28 > room ? Math.ceil(list.length / Math.floor(room / 50)) : 1;
+      // While a beat plays, chips may come to stand for more packets but not
+      // for fewer, or their names would flicker.
+      const key = `${list[0].f.from} ${list[0].f.hop}`;
+      const size = Math.max(each, this.sizes?.get(key) ?? 1);
+      this.sizes?.set(key, size);
       const groups = [];
-      for (let i = 0; i < list.length; i += each) groups.push(list.slice(i, i + each));
+      for (let i = 0; i < list.length; i += size) groups.push(list.slice(i, i + size));
       const placed = groups.map((group) => {
         const names = group.map(({ f }) => label(f));
         const says = group.length > 1 ? `${names.at(-1)}–${names[0]}` : names[0];
@@ -255,6 +262,8 @@ export class Stage {
   drawChip({ group, says, wide, x }, focus) {
     const pick = group.find(({ f }) => f.id === this.chosen) ?? group.find(({ f }) => f.id === focus) ?? group.at(-1);
     const { f } = pick;
+    // Choosing a chip again moves on through the packets it stands for.
+    const next = f.id === this.chosen ? group.at(group.indexOf(pick) - 1) : pick;
     const solid = group.some((p) => p.f.id === focus);
     const chosen = f.id === this.chosen;
     // One name at a time: the packet the reader chose, or else this beat's.
@@ -270,9 +279,9 @@ export class Stage {
     const shown = !this.narrow || (this.place === "switch" ? true : Number(this.place) === (f.hop === "to_switch" ? f.from : 1 - f.from));
     return { solid: solid || chosen, node: svg("g", {
       visibility: shown ? "visible" : "hidden",
-      class: `rs-packet${solid ? " rs-solid" : ""}${chosen ? " rs-chosen" : ""}${bad ? " rs-fault" : ""}${ce ? " rs-ce" : ""}`, "data-key": f.id,
+      class: `rs-packet${solid ? " rs-solid" : ""}${chosen ? " rs-chosen" : ""}${bad ? " rs-fault" : ""}${ce ? " rs-ce" : ""}`, "data-key": group.at(-1).f.id,
       transform: `translate(${mirror(f.from, x)} ${f.hop === "to_switch" ? CABLES.out : CABLES.in})`,
-      ...pressable(`${name}${number && `, PSN${number}`}${ce ? ", marked CE" : ""}${group.length > 1 ? `, and ${group.length - 1} more` : ""}. Show its headers.`, () => this.onPacket(f.id)),
+      ...pressable(`${name}${number && `, PSN${number}`}${ce ? ", marked CE" : ""}${group.length > 1 ? `, and ${group.length - 1} more` : ""}. Show its headers.`, () => this.onPacket(next.f.id)),
     }, svg("title", {}, `${name}${number}`), svg("rect", { x: -wide / 2, y: -13, width: wide, height: 26, rx: 5 }), text(0, 4.5, says, null, "middle"),
     (named || ce) && text(named ? (leans ? -wide / 2 : wide / 2) : 0, -20, named ? `${name}${number}${ce ? ", CE" : ""}` : "CE", "rs-packet-name", !named ? "middle" : leans ? "start" : "end")) };
   }

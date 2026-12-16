@@ -29,9 +29,10 @@ function pager(items, view, draw, none) {
   if (items.length === 0) return [empty(none)];
   const first = Math.max(0, items.findIndex((item) => item.touched));
   const at = Math.min(view.page ?? first, items.length - 1);
-  const turn = (by) => () => view.turn(at + by);
+  // At its ends a button stays focusable, or the keyboard would lose its place.
+  const turn = (by) => () => { if (items[at + by]) view.turn(at + by); };
   return [el("div", { class: "rs-pager" }, heading(items[at].title, items[at].hint),
-    items.length > 1 && el("span", {}, el("button", { type: "button", "data-key": "previous", disabled: at === 0, onclick: turn(-1) }, "Previous"), ` ${at + 1} of ${items.length} `, el("button", { type: "button", "data-key": "next", disabled: at === items.length - 1, onclick: turn(1) }, "Next"))),
+    items.length > 1 && el("span", {}, el("button", { type: "button", "data-key": "previous", "aria-disabled": String(at === 0), onclick: turn(-1) }, "Previous"), ` ${at + 1} of ${items.length} `, el("button", { type: "button", "data-key": "next", "aria-disabled": String(at === items.length - 1), onclick: turn(1) }, "Next"))),
   draw(items[at].entry, items[at])];
 }
 
@@ -215,7 +216,7 @@ function headersOf(f) {
   ].filter(Boolean);
 }
 
-function packet({ before, after, packetId, view, beat, onLose, onRestore }) {
+function packet({ before, after, packetId, view, beat, onLose, onRestore, laterLosses }) {
   // A packet the reader has just lost is gone from the cable but not from here.
   const f = (beat?.byHand ? before : after).wire.find((flight) => flight.id === packetId);
   if (!f) return [empty("Choose a packet on a cable to see its headers, or to lose it.")];
@@ -223,7 +224,7 @@ function packet({ before, after, packetId, view, beat, onLose, onRestore }) {
   const chosen = headers.find(([name]) => name === view.header) ?? headers.find(([name]) => name === "BTH") ?? headers[1];
   return [
     el("div", { class: "rs-pager" }, heading(f.frame === "roce" ? `${packetName(f.packet)}${f.packet.opcode === "congestion_notification" ? "" : `, PSN ${f.packet.psn}`}` : `PFC ${f.frame === "pause" ? "pause" : "resume"}`, f.frame === "roce" ? `${HOSTS[f.from]} to ${HOSTS[1 - f.from]}, ${f.wire_length} B on the wire` : `to host ${HOSTS[1 - f.from]}`),
-      beat?.byHand ? el("button", { type: "button", onclick: onRestore }, "Put it back")
+      beat?.byHand ? el("button", { type: "button", "data-key": "restore", onclick: onRestore }, laterLosses ? "Put it back, and undo later losses" : "Put it back")
         : f.hop !== "in_switch" && el("button", { type: "button", class: "rs-lose", onclick: () => onLose(f) }, "Lose this packet")),
     el("div", { class: "rs-headers", role: "group", "aria-label": "Headers" }, headers.map(([name, bytes]) => el("button", { type: "button", "data-key": name, "aria-pressed": String(name === chosen[0]), onclick: () => view.choose(name) }, name, el("span", {}, bytes)))),
     el("div", { class: "rs-columns" }, el("div", { class: "rs-column" }, chosen[2].map(([name, v]) => row(name, v))), el("p", { class: "rs-empty" }, chosen[3])),

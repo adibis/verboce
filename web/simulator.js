@@ -13,6 +13,8 @@ import { HOSTS, isBad, LEFT_OUT, STATEMENTS } from "./words.js";
 
 const TEMPOS = { Slow: 1.8, Normal: 1, Fast: 0.4 };
 const HOLD_MS = 800;
+// Steps closer together than this come from a reader in a hurry.
+const HURRY_MS = 1500;
 // Between a block turning solid and the packet it made leaving the port.
 const STAGE_PAUSE = 250;
 // Which panel to open when a beat changes several: the rarer news first.
@@ -44,6 +46,9 @@ export async function mount(root, { base, examples }) {
   let generation = 0;
   // Only the newest run may go on, or a paused one would come back to life.
   let runs = 0;
+  let playing = false;
+  let hurried = false;
+  let stepped = 0;
 
   // A button that cannot act stays focusable, so that a reader who reaches the
   // end by keyboard can still go back.
@@ -53,8 +58,8 @@ export async function mount(root, { base, examples }) {
   const chooser = el("select", { "aria-label": "Example program", onchange: () => choose(chooser.value) },
     examples.map(([group, list]) => el("optgroup", { label: group }, list.map(([file, name]) => el("option", { value: file }, name)))));
   const backButton = button("Back", "One step back (left arrow)", move(() => { stop(); go(at - 1); }));
-  const stepButton = button("Step", "One step forward (right arrow)", move(() => { stop(); go(at + 1, true); }), "rs-strong");
-  const jumpButton = button("Jump", "On to the next fault, mark, rate change or completion", move(() => { stop(); go(next() + 1, true); }));
+  const stepButton = button("Step", "One step forward (right arrow)", move(() => step(at + 1)), "rs-strong");
+  const jumpButton = button("Jump", "On to the next fault, mark, rate change or completion", move(() => step(next() + 1)));
   const runButton = button("Run", "Play the steps, stopping at each new kind of fault", move(() => (running ? stop() : run())));
   const marks = el("div", { class: "rs-marks", "aria-hidden": "true" });
   const slider = el("input", { type: "range", min: 0, step: 1, "aria-label": "Position in the run", oninput: () => { const to = Number(slider.value); stop(); go(to); } });
@@ -147,6 +152,17 @@ export async function mount(root, { base, examples }) {
     return found < 0 ? beats.length - 1 : found;
   }
 
+  /** A reader who moves on before a beat has finished playing gets the next one
+      complete, or the news at its end would never be seen. That holds until
+      they slow down. */
+  function step(to) {
+    const now = performance.now();
+    hurried = playing || (hurried && now - stepped < HURRY_MS);
+    stepped = now;
+    stop();
+    go(to, !hurried);
+  }
+
   /** Undoes the loss that the current beat tells of. */
   function restore() {
     stop();
@@ -155,6 +171,7 @@ export async function mount(root, { base, examples }) {
     record();
     at = -1;
     go(to);
+    stepButton.focus();
   }
 
   function lose(flight) {
@@ -166,6 +183,7 @@ export async function mount(root, { base, examples }) {
     record();
     const told = beats.findIndex((beat) => beat.byHand && states[beat.to].losses === losses.length);
     go(told + 1);
+    body.querySelector('[data-key="restore"]')?.focus();
   }
 
   /** Shows the picture after "target" beats, played or at once. */
@@ -187,6 +205,7 @@ export async function mount(root, { base, examples }) {
     renderProgram(after);
     look();
     const played = play && beat && !reduced.matches;
+    playing = played;
     // The news waits until the drawing has told it.
     if (played) renderState({ quiet: true });
     const left = beat?.notes.find((n) => ["packet_sent", "packet_resent"].includes(n.kind))?.flight ?? beat?.notes.find((n) => ["pause_sent", "unpause_sent"].includes(n.kind))?.flight;
@@ -211,6 +230,7 @@ export async function mount(root, { base, examples }) {
       renderState();
     }
     stage.drawWire(after.wire, after.now, leaving);
+    playing = false;
     return true;
   }
 
@@ -360,7 +380,7 @@ export async function mount(root, { base, examples }) {
       engine, states, before: states[beat?.from ?? start], after, beat, h: host, upTo: beat?.to ?? start, narrow: narrow.matches,
       from: panel === "DCQCN" ? notified : from,
       to: tanks.length === 1 ? tanks[0] : Number(Object.keys(found.Switch ?? {})[0] ?? 1 - from),
-      lost: missing(beats, quiet ? at - 1 : at, states), rows: Math.max(4, Math.floor(room / 21)), packetId: beat?.byHand ? beat.notes[0].flight : chosen ?? sent ?? null, onLose: lose, onRestore: restore,
+      lost: missing(beats, quiet ? at - 1 : at, states), rows: Math.max(4, Math.floor(room / 21)), packetId: beat?.byHand ? beat.notes[0].flight : chosen ?? sent ?? null, onLose: lose, onRestore: restore, laterLosses: losses.length > (states[beat?.to ?? start].losses ?? 0),
       view: { page, turn: (n) => { page = n; renderState(); }, header, choose: (name) => { header = name; renderState(); } },
     }).flat(2).filter(Boolean));
   }
