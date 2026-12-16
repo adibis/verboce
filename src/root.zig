@@ -12,6 +12,7 @@ pub const packet = @import("packet.zig");
 pub const program = @import("program.zig");
 pub const psn = @import("psn.zig");
 pub const queue_pair = @import("queue_pair.zig");
+pub const rate_limiter = @import("rate_limiter.zig");
 pub const requester = @import("requester.zig");
 pub const ring = @import("ring.zig");
 pub const session = @import("session.zig");
