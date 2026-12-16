@@ -39,6 +39,10 @@ const programs = {
   "a lost notification": "replay 32\nslow b 4\ndrop b 1\nreg a.s 32k\nreg b.d 32k write\nwrite a.s b.d\npoll a",
   "a gap while the port is busy": "reg a.s 8k\nreg b.d 8k write\nreg b.s 8k\nreg a.d 8k write\ndrop a 2\nwrite a.s b.d\nwait 18\nwrite b.s a.d\npoll a\npoll b",
   "rate steps by bytes": "replay 32\nslow b 4\nrate_bytes 4k\nreg a.s 48k\nreg b.d 48k write\nwrite a.s b.d\npoll a",
+  "a READ whose CQE does not fit": "cq 1\nreg a.d 64\nreg b.s 64 read\nread a.d b.s\nread a.d b.s\nwait 200",
+  "READ data that acknowledges a WRITE": "reg a.s 64\nreg b.d 64 write\nreg b.s 64 read\nreg a.d 64\ndrop b 1\nwrite a.s b.d\nread a.d b.s\npoll a 2",
+  "a gap in a marked packet": "reg a.s 4096\nreg b.d 4096 write\nburst b 20\ndrop a 1\nwrite a.s b.d\npoll a",
+  "a repeat in a marked packet": "ecn 0 0\ntimeout 60\nreg a.s 64\nreg b.d 64 write\ndrop b 1\nwrite a.s b.d\nwait 50\nburst b 12\npoll a",
   "a poll that never ends": "poll a",
   "a mistake": "nonsense",
   "nothing": "",
@@ -82,6 +86,14 @@ for (const [name, source] of Object.entries(programs)) {
     const again = check(`${name}, with a loss`, source, [{ step: state.steps, flight: flight.id }]);
     assert.ok(again.beats.some((b) => b.byHand), `${name}: the loss is told`);
   }
+}
+
+// PFC frames carry no packet, so losing one must not be told as losing an ACK.
+for (const frame of ["pause", "unpause"]) {
+  const state = engine.record(programs["pause.rnic"], []).find((s) => s.wire.some((f) => f.frame === frame));
+  const loss = { step: state.steps, flight: state.wire.find((f) => f.frame === frame).id };
+  const beat = check(`a lost ${frame}`, programs["pause.rnic"], [loss]).beats.find((b) => b.byHand);
+  assert.match(beat.text, frame === "pause" ? /PFC pause/ : /PFC resume/);
 }
 
 const carried = ["packet_queued", "packet_forwarded", "other_forwarded", "wait_over"];

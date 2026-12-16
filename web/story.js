@@ -12,6 +12,9 @@ const REPLIES = new Set(["acknowledge", "congestion_notification"]);
 const IN_SWITCH = new Set(["packet_marked", "packet_dropped", "pause_sent", "unpause_sent", "other_queued", "other_dropped"]);
 const isSend = (n) => n.kind === "packet_sent" || n.kind === "packet_resent";
 
+/** What kind of frame a note is about. PFC frames carry no packet. */
+const frameOf = (state, note) => state.wire.find((f) => f.id === note.flight)?.frame ?? "roce";
+
 /** Groups recorded states. A beat runs from one state's index to another's. */
 export function beatsOf(states, source) {
   const lines = source.split("\n");
@@ -25,7 +28,7 @@ export function beatsOf(states, source) {
     const last = beats.at(-1);
     if (state.byHand) {
       // The state keeps the notes of the step before, which has been told.
-      beats.push({ from: i - 1, to: i, notes: notes.slice(-1), byHand: true });
+      beats.push({ from: i - 1, to: i, notes: notes.slice(-1), byHand: true, frame: frameOf(states[i - 1], notes.at(-1)) });
       continue;
     }
     if (state.ports.every((port) => port.bytes < state.config.marking.low)) marking = false;
@@ -108,6 +111,11 @@ function tell(beat, before, after) {
   const speed = (s) => percent(s.hosts[h].limiter.rate);
   const called = (n) => (n.opcode === "congestion_notification" ? "a CNP" : n.opcode === "acknowledge" ? `${SYNDROMES[n.syndrome][1].split(",")[0]} ${n.value}` : `PSN ${n.value}`);
 
+  if (beat.byHand && beat.frame !== "roce") {
+    const held = before.hosts[1 - h].qp.paused || before.wire.some((f) => f.frame === "pause" && f.from === h && f.id !== notes[0].flight);
+    if (beat.frame === "pause") return `You lose the PFC pause on its way to ${peer}. ${Peer} goes on sending.`;
+    return `You lose the PFC resume on its way to ${peer}.${held ? " Nothing else releases that port here; a real pause would run out." : ""}`;
+  }
   if (beat.byHand) return `You lose ${called(of("packet_lost"))} from ${name(h)}. Neither host knows yet.`;
   if (of("work_posted")) return `${me}'s software posts WQE ${notes[0].value} and rings the doorbell. ${qp.state === "failed" ? "The QP is in its error state, so the WQE is flushed at once." : "None of it has left the host yet."}`;
   if (of("receive_posted")) return `${me}'s software posts receive WQE ${notes[0].value}. ${qp.state === "failed" ? "The QP is in its error state, so it is flushed at once." : "One SEND, or one WRITE with immediate, will use it up."}`;
@@ -123,7 +131,7 @@ function tell(beat, before, after) {
   if (of("rate_cut")) return `A CNP tells ${name(h)} that its packets met congestion. DCQCN ${speed(before) === speed(after) ? `holds its rate at the floor, ${speed(after)}` : `cuts its rate from ${speed(before)} to ${speed(after)}`}.`;
   if (of("rate_raised")) {
     const step = speed(before) === speed(after) ? `takes a step up, but is still ${speed(after)}` : `goes from ${speed(before)} to ${speed(after)}`;
-    return sent ? `${me} sends ${called(sent)}. That fills its byte counter, so its rate ${step}.` : `${me}'s rate timer runs out with no further CNP. Its rate ${step}.`;
+    return sent ? `${me} sends ${called(sent)}${of("packet_lost") ? ", and the cable loses it" : ""}. It fills the byte counter, so the rate ${step}.` : `${me}'s rate timer runs out with no further CNP. Its rate ${step}.`;
   }
   if (of("timer_expired")) return `${me} has heard nothing about PSN ${of("timer_expired").value}, and its retry timer expires${failed ? ", with no retry left" : ""}. ${failed ? ending : `It goes back to that PSN. Retries left: ${qp.retries_left} of ${after.config.retries}.`}`;
   if (of("packet_lost")) return `${me} ${sent.kind === "packet_resent" ? "resends" : "sends"} ${called(sent)}, and the cable loses it. Neither host knows yet.`;
@@ -132,19 +140,21 @@ function tell(beat, before, after) {
     const psn = arrived.value;
     const gets = arrived.opcode === "congestion_notification" ? "A CNP" : called(arrived);
     if (of("packet_ignored")) return qp.state === "failed" ? `${gets} arrives, but ${name(h)}'s QP is in its error state. It ignores the packet.` : `${gets} arrives, but ${name(h)} has already settled that. It ignores the repeat.`;
+    const answered = sent?.opcode === "acknowledge";
+    const marked = of("congestion_seen") ? ` It carries a CE mark${sent?.opcode === "congestion_notification" ? `, so ${name(h)} sends a CNP` : ""}.` : "";
     if (of("gap_seen")) {
-      if (before.hosts[h].qp.complained) return `${me} drops PSN ${psn} too. It still waits for PSN ${qp.expected_psn}, and one NAK is enough.`;
-      return `${me} expected PSN ${qp.expected_psn} but got ${psn}. It drops the packet and ${sent ? "answers with" : "owes"} one NAK.`;
+      if (before.hosts[h].qp.complained) return `${me} drops PSN ${psn} too. It still waits for PSN ${qp.expected_psn}, and one NAK is enough.${marked}`;
+      return `${me} expected PSN ${qp.expected_psn} but got ${psn}. It drops the packet and ${answered ? "answers with" : "owes"} one NAK.${marked}`;
     }
-    if (of("receive_missing")) return `PSN ${psn} ${arrived.opcode.startsWith("send") ? "is a SEND" : "carries an immediate"}, and ${name(h)} has no receive posted for it. ${sent ? "An RNR NAK asks" : "It owes"} ${peer} ${sent ? "to try later" : "an RNR NAK"}.`;
-    if (of("duplicate_seen")) return arrived.opcode === "read_request" ? `${me} has answered PSN ${psn} before. A READ can be repeated, so it answers again.` : `${me} already has PSN ${psn}. It writes nothing and ${sent ? "repeats" : "will repeat"} its ACK.`;
+    if (of("receive_missing")) return `PSN ${psn} ${arrived.opcode.startsWith("send") ? "is a SEND" : "carries an immediate"}, and ${name(h)} has no receive posted for it. ${answered ? "An RNR NAK asks" : "It owes"} ${peer} ${answered ? "to try later" : "an RNR NAK"}.${marked}`;
+    if (of("duplicate_seen")) return arrived.opcode === "read_request" ? `${me} has answered PSN ${psn} before. A READ can be repeated, so it will answer again if the key still allows it.${marked}` : `${me} already has PSN ${psn}. It writes nothing and ${answered ? "repeats" : "will repeat"} its ACK.${marked}`;
     if (refused) return `${me} refuses ${refused.use.startsWith("remote") ? "rkey" : "lkey"} ${hex(refused.value)}: ${VIOLATIONS[refused.violation]}. ${sent?.opcode === "acknowledge" ? "It answers with a NAK. " : ""}${ending}`;
     if (arrived.opcode === "acknowledge") {
       const ack = arrived.syndrome === "ack";
       const freed = notes.filter((n) => n.kind === "acknowledged").length;
       // An answer that overtakes READ data proves that the data was lost.
       const overtaken = back && (ack || back.value !== psn);
-      if (overtaken) return `${gets} arrives before the READ data from PSN ${back.value}, so that data was lost. ${me} will ask for it again.`;
+      if (overtaken) return `${gets} arrives before the READ data from PSN ${back.value}, so ${name(h)} takes that data for lost. It will ask again.`;
       if (ack) {
         const frees = `The ACK for PSN ${psn} frees ${freed === 0 ? "nothing" : plural(freed, "replay entry").replace("entrys", "entries")}.`;
         if (of("completion_lost")) return `${frees} The completion queue is full, so the CQE of WQE ${of("completion_lost").value} is lost. ${failed ? "The QP enters ERROR." : ""}`.trim();
@@ -160,17 +170,17 @@ function tell(beat, before, after) {
       return `The NAK tells ${name(h)} that everything before PSN ${back.value} arrived. It will resend from there.`;
     }
     if (isReadData(arrived.opcode)) {
+      if (of("completion_lost")) return `READ data with PSN ${psn} ${of("payload_written") ? "is written" : "also acknowledges older work"}, but the completion queue is full. The CQE of WQE ${of("completion_lost").value} is lost. ${failed ? "The QP enters ERROR." : ""}`.trim();
       if (back) return `READ data with PSN ${psn} arrives, but ${back.value} is missing. ${me} will ask again from there.`;
       if (failed) return `READ data with PSN ${psn} arrives, but earlier data is missing and no retry is left. ${ending}`;
       if (qp.oldest_unacked !== ((psn + 1) & 0xffffff)) return `READ data with PSN ${psn} arrives, but ${name(h)} still waits for PSN ${qp.oldest_unacked}. It drops this.`;
     }
-    const marked = of("congestion_seen") ? ` It carries a CE mark${sent?.opcode === "congestion_notification" ? `, so ${name(h)} sends a CNP` : ""}.` : "";
     if (arrived.opcode === "read_request") return `The READ request arrives. ${me} checks the rkey, and its NIC starts answering without any software.${marked}`;
     if (of("completion_lost")) return `${me} finishes a message, but its completion queue is full and the CQE is lost. ${ending}`;
     if (failed) return `${me} cannot carry out PSN ${psn}. ${sent?.syndrome ? `It answers with a ${SYNDROMES[sent.syndrome][1]}. ` : ""}${ending}`;
     const wrote = of("payload_written");
     const done = of("completion_written");
-    const ends = isReadData(arrived.opcode) ? (done ? ` WQE ${done.value} is complete.` : "") : `${done ? ` Receive WQE ${done.value} is complete.` : ""}${sent?.opcode === "acknowledge" ? " It sends an ACK." : ""}`;
+    const ends = isReadData(arrived.opcode) ? (done ? ` ${outcome(notes)}` : "") : `${done ? ` Receive WQE ${done.value} is complete.` : ""}${sent?.opcode === "acknowledge" ? " It sends an ACK." : ""}`;
     return `${me} gets PSN ${psn}, the one it expected${of("receive_taken") ? `, and takes receive WQE ${of("receive_taken").value}` : ""}.${wrote ? ` It writes ${bytes(wrote.bytes)}.` : ""}${marked}${ends}`;
   }
 
@@ -179,7 +189,7 @@ function tell(beat, before, after) {
   if (failed || of("completion_written")) return ending;
   if (sent) {
     const start = beat.waited ? "The back-off is over. " : "";
-    if (sent.opcode === "congestion_notification") return `${me} owes a CNP for the CE marks it has seen, and may now send the next one.`;
+    if (sent.opcode === "congestion_notification") return `${me} owes a CNP for the CE marks it has seen, and may now send one.`;
     if (sent.opcode === "acknowledge") return `${me} answers: ${SYNDROMES[sent.syndrome][1]}, PSN ${sent.value}.`;
     if (sent.opcode === "read_request") return sent.kind === "packet_resent" ? `${start}${me} asks again, only for the data from PSN ${sent.value} on.` : `${me} sends one READ request. It carries no data, only the address, the rkey and the length.`;
     if (isReadData(sent.opcode)) return `${me}'s NIC reads ${bytes(sent.bytes)} and answers with PSN ${sent.value}.`;
@@ -325,8 +335,14 @@ export function missing(beats, count, states) {
       const kind = REPLIES.has(n.opcode) ? n.opcode : isReadData(n.opcode ?? "") ? "read data" : "data";
       if (n.kind === "packet_lost") {
         const flight = states[beat.from].wire.find((f) => f.id === n.flight);
+        if (beat.byHand && beat.frame !== "roce") {
+          lost.set(`${n.host} pfc`, { from: n.host, kind: beat.frame === "pause" ? "XOFF" : "XON", hop: "to_host" });
+          continue;
+        }
         lost.set(`${n.host} ${kind} ${n.value}`, { from: n.host, kind, psn: n.value, hop: flight?.hop ?? "to_switch" });
       }
+      // The next PFC frame settles what the port may do.
+      if (n.kind === "pause_arrived" || n.kind === "unpause_arrived") lost.delete(`${1 - n.host} pfc`);
       if (n.kind !== "packet_arrived") continue;
       for (const [key, was] of lost) {
         if (was.from === n.host || was.kind !== kind) continue;

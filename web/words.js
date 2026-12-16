@@ -117,9 +117,9 @@ export const LEFT_OUT = [
   ["Receiver not ready", "A real responder chooses the wait and sends it in the RNR NAK. Here the setting rnr_delay decides."],
   ["Credits", "ACKs carry no credit count. A real QP with its own receive queue reports how many receives are posted."],
   ["PFC", "A pause lasts until the resume. A real one names a time and runs out unless it is repeated. Only host a and host b are ever paused, so bursts from other hosts can overflow the buffer with PFC on."],
-  ["ECN", "The switch spreads its marks evenly instead of drawing lots. Its thresholds are far lower than in a data center, to suit short programs."],
-  ["DCQCN", "It follows the 2015 paper with a gain of 1/16 in place of 1/256 and a short byte counter, so that a short program shows it working. The floor of 1/16 of line rate is this model's choice."],
-  ["Failure", "A responder whose QP fails has no completion to show for it. Real software learns of it from an asynchronous event."],
+  ["ECN", "The switch spreads its marks evenly instead of drawing lots. Kmax is far lower and Pmax far higher than the 200 KB and 1% of the DCQCN paper, to suit short programs."],
+  ["DCQCN", "It follows the 2015 paper with a gain of 1/16 in place of 1/256 and a short byte counter, so that a short program shows it working. Two choices are this model's own: the floor of 1/16 of line rate, and alpha starting again at 1 once the rate is back at line rate."],
+  ["Failure", "With no receive posted, a responder whose QP fails has no completion to show for it. Real software learns of it from an asynchronous event."],
   ["Not here at all", "More than one connection, setting a connection up, atomics, context caches, PCIe and address translation."],
 ];
 

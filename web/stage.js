@@ -203,7 +203,7 @@ export class Stage {
       // A small screen shows only the end of the cable at the host.
       const [start, stop] = hop === "to_switch" ? CABLES.near : CABLES.far;
       const middle = !this.narrow ? (start + stop) / 2 : hop === "to_switch" ? start + 22 : stop - 22;
-      const name = ({ kind, psn }) => (kind === "congestion_notification" ? "CNP" : kind === "acknowledge" ? `ACK ${psn}` : String(psn));
+      const name = ({ kind, psn }) => (kind === "congestion_notification" ? "CNP" : kind === "acknowledge" ? `ACK ${psn}` : psn === undefined ? kind : String(psn));
       const says = lost.length > 2 ? `${lost.length} lost` : `${lost.map(name).join(", ")} lost`;
       const wide = says.length * 7 + 16;
       return svg("g", { class: "rs-lost", transform: `translate(${mirror(Number(from), middle)} ${hop === "to_switch" ? CABLES.out : CABLES.in})` },
