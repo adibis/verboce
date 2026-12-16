@@ -1,0 +1,14 @@
+# Other hosts send b a burst just
+# ahead of this WRITE. Host a did
+# nothing wrong, but its packets
+# queue behind theirs, get marked
+# and slow it down.
+replay 16
+
+reg  a.src 32k
+reg  b.dst 32k write
+fill a.src count
+
+burst b 12
+write a.src b.dst
+poll  a

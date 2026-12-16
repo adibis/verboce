@@ -1,0 +1,13 @@
+# The READ brings in data that the
+# WRITE sends back out. The fence
+# holds the WRITE until the READ
+# is done. It is the only one to
+# report: the READ is unsignaled.
+reg  a.buf 4096
+reg  b.src 4096 read
+reg  b.dst 4096 write
+fill b.src count
+
+read  a.buf b.src unsignaled
+write a.buf b.dst fence
+poll  a

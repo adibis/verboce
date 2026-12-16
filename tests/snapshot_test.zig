@@ -21,7 +21,7 @@ test "every state of every example is valid JSON that says what the model holds"
     defer gpa.destroy(s);
     const buffer = try gpa.alloc(u8, 256 * 1024);
     defer gpa.free(buffer);
-    inline for (.{ "write", "lost-packet", "read", "refused-key", "small-replay" }) |name| {
+    inline for (.{ "write", "lost-packet", "read", "refused-key", "small-replay", "congestion", "pause", "overflow", "burst", "fence" }) |name| {
         s.load(@embedFile(name));
         while (true) {
             var out = std.Io.Writer.fixed(buffer);

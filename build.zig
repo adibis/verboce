@@ -31,7 +31,7 @@ pub fn build(b: *std.Build) void {
     });
     test_mod.addImport("rnic_sim", core);
     // The programs shown to readers are the ones the tests run.
-    for ([_][]const u8{ "write", "lost-packet", "lost-ack", "read", "receiver-not-ready", "refused-key", "small-replay" }) |name| {
+    for ([_][]const u8{ "write", "lost-packet", "lost-ack", "read", "receiver-not-ready", "refused-key", "small-replay", "congestion", "pause", "overflow", "burst", "fence" }) |name| {
         test_mod.addAnonymousImport(name, .{ .root_source_file = b.path(b.fmt("examples/{s}.rnic", .{name})) });
     }
     const run_tests = b.addRunArtifact(b.addTest(.{ .root_module = test_mod }));

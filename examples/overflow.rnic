@@ -1,0 +1,18 @@
+# No PFC, no rate control, and
+# little room in the switch. It
+# drops what does not fit, and
+# go-back-N sends that again.
+replay 32
+retry  7
+slow   b 8
+buffer 16k
+dcqcn  off
+ecn    off
+pfc    off
+
+reg  a.src 32k
+reg  b.dst 32k write
+fill a.src count
+
+write a.src b.dst
+poll  a

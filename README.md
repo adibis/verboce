@@ -3,7 +3,7 @@
 A step-by-step simulator of an RDMA NIC, written in Zig and compiled to
 WebAssembly for [rnic.io](https://rnic.io).
 
-Two hosts, a and b, each with one NIC, are joined by one link and share one
+Two hosts, a and b, each with one NIC, are joined by a switch and share one
 Reliable Connection. A short program registers memory and posts work:
 
 ```
@@ -29,6 +29,10 @@ statements are listed in [docs/language.md](docs/language.md), and
   receiver-not-ready timers, and completion queue.
 - Acknowledgements, sequence and receiver-not-ready NAKs, go-back-N, partial
   READ retries, and refusals of bad keys and lengths.
+- Selective signaling, fences, protection domains and access rights.
+- A switch with a queue towards each host, which marks packets (ECN), pauses
+  the sender (PFC) and drops what does not fit. Notifications and the DCQCN
+  rate limiter close the loop.
 - Failure: the queue pair enters its error state and flushes what is left,
   including when its completion queue overflows.
 - Real bytes. Memory on both sides can be read at any step.
@@ -37,11 +41,17 @@ statements are listed in [docs/language.md](docs/language.md), and
 
 This is an architectural model, not any vendor's chip. Times are ticks and
 predict nothing about a real part. There is one connection, already set up,
-and no congestion control, atomics, context caching, PCIe or address
-translation. Where hardware may choose, the model takes one simple answer:
+and no atomics, context caching, PCIe or address translation. Where hardware may choose, the model takes one simple answer:
 
 - One key serves as both the local and the remote key of a region.
 - Answers leave a port before requests.
+- The switch spreads its marks evenly instead of drawing lots, and its buffer
+  is not shared between ports. Only the switch sends pause frames.
+- DCQCN follows the 2015 paper, with a gain of 1/16 instead of the 1/256 it
+  settles on, so that the estimate moves within a short program. Hyper
+  increase, which the paper leaves open, adds a larger fixed step.
+- A marked packet that arrives before the next notification is allowed has
+  one sent as soon as it is.
 - Completions follow the acknowledged sequence number. The message sequence
   number is carried and shown but not needed for that.
 - A host whose peer has failed is not told; it finds out by its retries.
