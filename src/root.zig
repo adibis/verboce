@@ -7,6 +7,7 @@
 pub const completion = @import("completion.zig");
 pub const link = @import("link.zig");
 pub const memory = @import("memory.zig");
+pub const network_switch = @import("network_switch.zig");
 pub const packet = @import("packet.zig");
 pub const program = @import("program.zig");
 pub const psn = @import("psn.zig");

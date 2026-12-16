@@ -8,5 +8,6 @@ test {
     _ = @import("random_test.zig");
     _ = @import("session_test.zig");
     _ = @import("snapshot_test.zig");
+    _ = @import("switch_test.zig");
     _ = @import("transport_test.zig");
 }
