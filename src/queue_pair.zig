@@ -109,7 +109,7 @@ pub const Inbound = struct {
 
 pub const Answer = union(enum) {
     acknowledge: struct { psn: Psn, syndrome: packet.Syndrome, msn: u24 },
-    read: struct { psn: Psn, addr: u32, key: u32, len: u32, sent: u32 = 0, packets: u32, msn: u24 },
+    read: struct { psn: Psn, addr: u32, key: u32, len: u32, sent: u32 = 0, packets: u32, msn: u24, repeated: bool },
 };
 
 pub const Responder = struct {

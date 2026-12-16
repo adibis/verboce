@@ -52,6 +52,12 @@ pub fn transmit(sim: *Sim, host: u1) void {
             const len = @min(r.len - offset, sim.config.mtu);
             // The key may have been withdrawn since the READ was accepted.
             if (!mayRead(sim, host, r.key, r.addr + offset, len)) {
+                // A NAK about an old request could be taken for one about a
+                // newer request, so a repeated READ is dropped instead.
+                if (r.repeated) {
+                    _ = rs.answers.pop();
+                    return;
+                }
                 const at = psn.advance(r.psn, r.sent);
                 rs.answers.clear();
                 refuse(sim, host, at, .remote_access_error);
@@ -94,7 +100,7 @@ fn repeat(sim: *Sim, host: u1, p: Packet) void {
         if (psn.distance(end, p.psn) <= 0) _ = kept.push(queued);
     }
     rs.answers = kept;
-    queueRead(sim, host, p);
+    queueRead(sim, host, p, .{ .repeated = true });
 }
 
 fn startRead(sim: *Sim, host: u1, p: Packet) void {
@@ -105,10 +111,10 @@ fn startRead(sim: *Sim, host: u1, p: Packet) void {
     }
     rs.expected_psn = psn.advance(p.psn, psn.packetsFor(p.message_len, sim.config.mtu));
     rs.msn +%= 1;
-    queueRead(sim, host, p);
+    queueRead(sim, host, p, .{ .repeated = false });
 }
 
-fn queueRead(sim: *Sim, host: u1, p: Packet) void {
+fn queueRead(sim: *Sim, host: u1, p: Packet, options: struct { repeated: bool }) void {
     answer(sim, host, .{ .read = .{
         .psn = p.psn,
         .addr = p.remote_addr,
@@ -116,12 +122,13 @@ fn queueRead(sim: *Sim, host: u1, p: Packet) void {
         .len = p.message_len,
         .packets = psn.packetsFor(p.message_len, sim.config.mtu),
         .msn = sim.hosts[host].qp.responder.msn,
+        .repeated = options.repeated,
     } });
 }
 
 fn mayRead(sim: *Sim, host: u1, key: u32, addr: u32, len: u32) bool {
     if (len == 0) return true;
-    return checked(sim, host, key, addr, len, .remote_read);
+    return sim.checkKey(host, key, addr, len, .remote_read);
 }
 
 /// Works out where this message's data goes. False when it was refused.
@@ -133,7 +140,7 @@ fn open(sim: *Sim, host: u1, p: Packet) bool {
         rs.inbound = .{ .addr = buffer.addr, .key = buffer.key, .limit = buffer.len };
         return true;
     }
-    if (p.message_len > 0 and !checked(sim, host, p.key, p.remote_addr, p.message_len, .remote_write)) {
+    if (p.message_len > 0 and !sim.checkKey(host, p.key, p.remote_addr, p.message_len, .remote_write)) {
         refuse(sim, host, p.psn, .remote_access_error);
         sim.failPair(host, .{ .answers = .keep });
         return false;
@@ -153,7 +160,7 @@ fn deliver(sim: *Sim, host: u1, p: Packet, payload: []const u8) bool {
     if (p.payload_len == 0) return true;
     const addr = in.addr + in.received;
     const use: memory.Use = if (p.opcode.isSend()) .local_write else .remote_write;
-    if (!checked(sim, host, in.key, addr, p.payload_len, use)) {
+    if (!sim.checkKey(host, in.key, addr, p.payload_len, use)) {
         // A bad receive buffer is this host's own mistake, not the sender's.
         refuse(sim, host, p.psn, if (use == .local_write) .remote_operation_error else .remote_access_error);
         sim.failPair(host, .{ .receive = if (use == .local_write) .local_protection_error else null, .answers = .keep });
@@ -183,12 +190,6 @@ fn finish(sim: *Sim, host: u1, p: Packet) bool {
 /// report itself, so only its last packet can find the queue empty.
 fn needsReceive(opcode: packet.Opcode) bool {
     return (opcode.isSend() and opcode.startsMessage()) or opcode.carriesImmediate();
-}
-
-fn checked(sim: *Sim, host: u1, key: u32, addr: u32, len: u32, use: memory.Use) bool {
-    const violation = sim.hosts[host].memory.check(key, addr, len, use);
-    sim.trace.add(.{ .kind = if (violation != null) .key_refused else .key_accepted, .host = host, .value = key, .bytes = len, .violation = violation });
-    return violation == null;
 }
 
 fn refuse(sim: *Sim, host: u1, at: psn.Psn, syndrome: packet.Syndrome) void {

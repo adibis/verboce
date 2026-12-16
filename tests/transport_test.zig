@@ -267,3 +267,16 @@ test "a completion's owner bit flips when the queue wraps" {
         try expectEqual(@as(u32, @intCast(index)), entry.index);
     }
 }
+
+test "a repeated READ whose key is gone is dropped, not refused" {
+    const h = try Harness.create(.{}, 1024);
+    defer h.destroy();
+    try h.sim.link.arm(.{ .kind = .drop, .host = 1, .countdown = 1 });
+    try h.post(.read, 0, 1024);
+    while (h.sim.hosts[0].qp.counters.timeouts == 0) h.sim.run(h.sim.next().?);
+    h.sim.hosts[1].memory.deregister(h.b.key);
+    try h.settle();
+    try h.expectStatus(0, &.{.retry_exceeded});
+    try expectEqual(.ready_to_send, h.sim.hosts[1].qp.state);
+    try expectEqual(0, h.sim.hosts[1].qp.counters.naks_sent);
+}

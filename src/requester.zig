@@ -53,8 +53,7 @@ pub fn transmit(sim: *Sim, host: u1) void {
     var p = build(work, rq.send_psn, sim.config.mtu);
     const offset = offsetOf(work, rq.send_psn, sim.config.mtu);
     if (p.payload_len > 0) {
-        if (sim.hosts[host].memory.check(work.local_key, work.local_addr + offset, p.payload_len, .local_read)) |violation| {
-            sim.trace.add(.{ .kind = .key_refused, .host = host, .value = work.local_key, .violation = violation });
+        if (!sim.checkKey(host, work.local_key, work.local_addr + offset, p.payload_len, .local_read)) {
             rq.doomed = work.id;
             failIfDoomed(sim, host);
             return;
@@ -136,12 +135,9 @@ pub fn onReadResponse(sim: *Sim, host: u1, p: packet.Packet, payload: []const u8
     const work = workFor(rq, work_id);
     const addr = work.local_addr + offsetOf(work, p.psn, sim.config.mtu);
     if (payload.len > 0) {
-        const memory = &sim.hosts[host].memory;
-        if (memory.check(work.local_key, addr, p.payload_len, .local_write)) |violation| {
-            sim.trace.add(.{ .kind = .key_refused, .host = host, .value = work.local_key, .violation = violation });
+        if (!sim.checkKey(host, work.local_key, addr, p.payload_len, .local_write))
             return sim.failPair(host, .{ .send = .local_protection_error });
-        }
-        @memcpy(memory.slice(addr, p.payload_len), payload);
+        @memcpy(sim.hosts[host].memory.slice(addr, p.payload_len), payload);
         sim.trace.add(.{ .kind = .payload_written, .host = host, .value = addr, .bytes = p.payload_len });
     }
     rq.oldest_unacked = psn.advance(p.psn, 1);

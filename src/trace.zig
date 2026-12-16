@@ -68,6 +68,8 @@ pub const Note = struct {
     syndrome: ?packet.Syndrome = null,
     /// How the work ended, for a completion.
     status: ?completion.Status = null,
+    /// What a key was checked for. A remote use means the peer sent the key.
+    use: ?memory.Use = null,
     /// Why a key was refused.
     violation: ?memory.Violation = null,
     flight: u32 = 0,

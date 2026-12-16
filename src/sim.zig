@@ -269,6 +269,13 @@ pub const Sim = struct {
         if (outcome.duplicated) self.noteFlight(.packet_duplicated, host, p, outcome.id);
     }
 
+    /// Checks a key before memory is touched, and shows the outcome.
+    pub fn checkKey(self: *Sim, host: u1, key: u32, addr: u32, len: u32, use: memory.Use) bool {
+        const violation = self.hosts[host].memory.check(key, addr, len, use);
+        self.trace.add(.{ .kind = if (violation != null) .key_refused else .key_accepted, .host = host, .value = key, .bytes = len, .use = use, .violation = violation });
+        return violation == null;
+    }
+
     /// False when the queue had no room, which also fails the pair.
     pub fn complete(self: *Sim, host: u1, entry: completion.Entry) bool {
         const h = &self.hosts[host];
