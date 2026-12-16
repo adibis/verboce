@@ -31,7 +31,7 @@ function pager(items, view, draw, none) {
   const at = Math.min(view.page ?? first, items.length - 1);
   const turn = (by) => () => view.turn(at + by);
   return [el("div", { class: "rs-pager" }, heading(items[at].title, items[at].hint),
-    items.length > 1 && el("span", {}, el("button", { type: "button", disabled: at === 0, onclick: turn(-1) }, "Previous"), ` ${at + 1} of ${items.length} `, el("button", { type: "button", disabled: at === items.length - 1, onclick: turn(1) }, "Next"))),
+    items.length > 1 && el("span", {}, el("button", { type: "button", "data-key": "previous", disabled: at === 0, onclick: turn(-1) }, "Previous"), ` ${at + 1} of ${items.length} `, el("button", { type: "button", "data-key": "next", disabled: at === items.length - 1, onclick: turn(1) }, "Next"))),
   draw(items[at].entry, items[at])];
 }
 
@@ -47,9 +47,9 @@ function wqe({ before, after, h, beat, view }) {
   const progress = (w) => (w.operation === "read" ? (w.packets_built > 0 ? "requested" : "not requested yet") : `${w.packets_built} of ${plural(w.packets, "packet")} built`);
   const items = [
     ...withGone(is.sends, was.sends, "id").map(([w, gone]) => ({ entry: w, touched: gone || touched(w, "sends"), title: `WQE ${w.id} in the send queue`, hint: `${OPERATIONS[w.operation]}, ${gone ? "finished in this step" : progress(w)}` })),
-    ...withGone(is.receives, was.receives, "id").map(([w, gone]) => ({ entry: w, touched: gone || touched(w, "receives") || beat?.notes.some((n) => n.kind === "receive_taken" && n.value === w.id), title: `WQE ${w.id} in the receive queue`, hint: gone ? "used in this step" : "waiting for a SEND", receive: true })),
+    ...withGone(is.receives, was.receives, "id").map(([w, gone]) => ({ entry: w, touched: gone || touched(w, "receives") || beat?.notes.some((n) => n.kind === "receive_taken" && n.value === w.id), title: `WQE ${w.id} in the receive queue`, hint: gone ? "used in this step" : "waiting for a SEND or a WRITE with immediate", receive: true })),
   ];
-  const none = `No work is posted on host ${HOSTS[h]}.${beat?.notes.some((n) => n.kind === "receive_missing" && n.host === h) ? " That is why the SEND was refused." : ""}`;
+  const none = `No work is posted on host ${HOSTS[h]}.${beat?.notes.some((n) => n.kind === "receive_missing" && n.host === h) ? " That is why the message was refused." : ""}`;
   return pager(items, view, (w, item) => {
     if (item.receive) return layout([["Data segment", "16 B", [["addr", hex(w.addr, 8)], ["lkey", hex(w.key, 8)], ["byte_count", w.len]]]]);
     const far = w.operation !== "send";
@@ -74,21 +74,23 @@ function cqe({ before, after, h, view }) {
     const received = c.operation === "recv";
     return layout([
       ["Always valid", "", [["wr_id", c.work_id], ["status", STATUSES[c.status]], ["qp_num", hex(is.qp.number, 6)], ["owner", c.owner]]],
-      [failed ? "Not defined: the status is an error" : "Valid on success", "", [["opcode", received ? (c.immediate === null ? "RECV" : "RECV_RDMA_WITH_IMM") : CQE_OPCODES[c.operation]], ["byte_len", c.bytes], c.immediate !== null && ["imm_data", hex(c.immediate, 8)]].filter(Boolean).map(([name, v]) => [name, failed ? "undefined" : v]), failed],
+      [failed ? "Not defined: the status is an error" : "Valid on success", "", [["opcode", received ? (c.immediate === null ? "RECV" : "RECV_RDMA_WITH_IMM") : CQE_OPCODES[c.operation]], ["byte_len", received || c.operation === "read" ? c.bytes : "only for RECV and READ"], c.immediate !== null && ["imm_data", hex(c.immediate, 8)]].filter(Boolean).map(([name, v]) => [name, failed ? "undefined" : v]), failed],
     ]);
   }, `No completion is waiting on host ${HOSTS[h]}.${lost}`), items.length > 0 && lost && el("p", { class: "rs-empty" }, lost)];
 }
 
-function mr({ after, h, beat }) {
+function mr({ after, h, beat, narrow }) {
   const { regions } = after.hosts[h];
   if (regions.length === 0) return [empty(`Nothing is registered on host ${HOSTS[h]}.`)];
   const refused = beat?.notes.find((n) => n.kind === "key_refused" && n.host === h);
   const used = beat?.notes.find((n) => n.kind === "key_accepted" && n.host === h);
   const heads = ["region", "lkey = rkey", "index", "key byte", "start", "length", "PD", "LOCAL_WRITE", "REMOTE_WRITE", "REMOTE_READ", "valid"];
+  const cells = (r) => [r.name, hex(r.key, 8), r.key >> 8, hex(r.key & 0xff, 2), hex(r.addr, 8), r.len, r.domain, yes(r.local_write), yes(r.remote_write), yes(r.remote_read), yes(r.valid)];
+  const state = (r) => (refused?.value === r.key ? "rs-changed rs-fault" : used?.value === r.key ? "rs-changed" : null);
+  if (narrow) return regions.map((r) => el("div", { class: "rs-column" }, heading(r.name, state(r)?.includes("rs-fault") ? "refused in this step" : null), cells(r).slice(1).map((v, i) => row(heads[i + 1], v))));
   return [heading(`Key table of host ${HOSTS[h]}`, `${regions.length} of 8 entries`), el("table", {},
     el("thead", {}, el("tr", {}, heads.map((name) => el("th", { scope: "col" }, name)))),
-    el("tbody", {}, regions.map((r) => el("tr", { class: refused?.value === r.key ? "rs-changed rs-fault" : used?.value === r.key ? "rs-changed" : null },
-      [r.name, hex(r.key, 8), r.key >> 8, hex(r.key & 0xff, 2), hex(r.addr, 8), r.len, r.domain, yes(r.local_write), yes(r.remote_write), yes(r.remote_read), yes(r.valid)].map((v) => el("td", {}, String(v)))))))];
+    el("tbody", {}, regions.map((r) => el("tr", { class: state(r) }, cells(r).map((v) => el("td", {}, String(v)))))))];
 }
 
 const ahead = (a, b) => ((a - b + 0x1800000) & PSN_MASK) - 0x800000;
@@ -98,13 +100,17 @@ function psn({ before, after, from, beat, lost, rows }) {
   const [was, is] = [before.hosts[from], after.hosts[from]];
   const [wasPeer, peer] = [before.hosts[to].qp, after.hosts[to].qp];
   const q = is.qp;
-  const gone = new Set(lost.filter((l) => l.kind === "data").map((l) => l.psn));
+  // One direction's numbers are used by its requests and by the READ data
+  // that answers them.
+  const gone = new Set(lost.filter((l) => (l.from === from ? l.kind === "data" : l.kind === "read data")).map((l) => l.psn));
+  const reads = new Set(is.sends.filter((w) => w.operation === "read").map((w) => w.id));
+  const isRead = (n) => is.replay.some((e) => reads.has(e.work_id) && ahead(n, e.psn) >= 0 && ahead(n, e.psn) < e.span);
   const first = after.config.first_psn;
   const base = (first + Math.max(0, ahead(q.oldest_unacked, first) - 4)) & PSN_MASK;
   const cells = Array.from({ length: 16 }, (_, i) => {
     const n = (base + i) & PSN_MASK;
     const [kind, says] = ahead(n, q.oldest_unacked) < 0 ? ["done", "acknowledged"] : ahead(n, q.next_psn) >= 0 ? ["", "not used yet"] : gone.has(n) ? ["lost", "lost"]
-      : ahead(n, q.send_psn) >= 0 ? ["again", "to be resent"] : ahead(n, peer.expected_psn) < 0 ? ["landed", "received, not yet acknowledged"] : ["flying", "sent"];
+      : ahead(n, q.send_psn) >= 0 ? ["again", "to be resent"] : isRead(n) ? ["flying", "READ data awaited"] : ahead(n, peer.expected_psn) < 0 ? ["landed", "received, not yet acknowledged"] : ["flying", "sent"];
     const expected = n === peer.expected_psn;
     return el("li", { class: `rs-psn-${kind || "unused"}${expected ? " rs-expected" : ""}`, title: `PSN ${n}: ${says}${expected ? `. Host ${HOSTS[to]} expects it next` : ""}` }, i === 0 ? n : String(n % 100).padStart(2, "0"));
   });
@@ -183,24 +189,24 @@ function queues({ states, before, after, to, upTo }) {
       row("PFC pauses sent", is.pauses, was.pauses, is.pauses > was.pauses), row(`host ${peer} held`, yes(is.pausing), yes(was.pausing), is.pausing && !was.pausing)),
     column("Settings", null,
       row("ECN, Kmin to Kmax", marking.enabled ? `${size(marking.low)} to ${size(marking.high)}` : "off"), marking.enabled && row("ECN, Pmax", `${marking.percent}%`),
-      row("PFC, XOFF and XON", pausing.enabled ? `${size(pausing.stop)}, ${size(pausing.go)}` : "off"), row("buffer", size(buffer))))];
+      row("PFC, XOFF and XON", pausing.enabled ? `${size(pausing.stop)}, ${size(pausing.go)}` : "off"), row("buffer", size(buffer)), pausing.enabled && row("headroom above XOFF", size(Math.max(0, buffer - pausing.stop)))))];
 }
 
 function headersOf(f) {
   if (f.frame !== "roce") return [
     ["Ethernet", "14 B", [["destination", "01:80:C2:00:00:01"], ["EtherType", "0x8808, MAC control"]], "A pause frame covers one cable and one priority. It names no queue pair."],
-    ["PFC", "", [["opcode", "0x0101"], ["priority enable", "3 only"], ["pause time", f.frame === "pause" ? "until resumed" : "0, resume"]], "A pause frame covers one cable and one priority. It names no queue pair."],
+    ["PFC", "", [["opcode", "0x0101"], ["priority enable", "3 only"], ["pause time", f.frame === "pause" ? "0xFFFF" : "0, resume"]], "Time counts units of 512 bit times, and a real pause runs out unless it is repeated. Here it lasts until the resume."],
   ];
   const p = f.packet;
   const reth = ["write_first", "write_only", "write_only_imm", "read_request"].includes(p.opcode);
   const aeth = p.opcode === "acknowledge" || ["read_response_first", "read_response_last", "read_response_only"].includes(p.opcode);
   return [
-    ["Ethernet", "14 B", [["EtherType", "0x0800, IPv4"], ["priority", f.priority]], "PFC pauses by priority, which the switch derives from the DSCP field."],
-    ["IPv4", "20 B", [["protocol", "17, UDP"], ["ECN", { not_capable: "00, Not-ECT", capable: "10, ECT(0)", congested: "11, CE" }[p.ecn]]], "A switch that marks changes only these two ECN bits."],
+    ["Ethernet", "14 B", [["EtherType", "0x0800, IPv4"], ["priority", f.priority]], "PFC pauses by priority. A routed packet carries it in the IP header, as the DSCP."],
+    ["IPv4", "20 B", [["protocol", "17, UDP"], ["ECN", { not_capable: "00, Not-ECT", capable: "10, ECT(0)", congested: "11, CE" }[p.ecn]]], "A congested switch turns ECT into CE here. The DSCP, which this model does not number, sits beside these two bits."],
     ["UDP", "8 B", [["destination port", "4791, RoCEv2"]], "The source port varies by connection, so that networks can spread the load."],
-    ["BTH", "12 B", [["opcode", `${hex(OPCODES[p.opcode][0], 2)}, ${OPCODES[p.opcode][1]}`], ["DestQP", hex(f.dest_qp, 6)], ["PSN", p.psn], ["AckReq", yes(p.ack_request)], ["PadCnt", f.pad]], "The receiver checks the PSN before anything in the packet takes effect."],
+    ["BTH", "12 B", [["opcode", `${hex(OPCODES[p.opcode][0], 2)}, ${OPCODES[p.opcode][1]}`], ["P_Key", "0xFFFF, the default"], ["DestQP", hex(f.dest_qp, 6)], ["PSN", p.psn], ["AckReq", yes(p.ack_request)], ["PadCnt", f.pad]], "The receiver checks the PSN before anything in the packet takes effect."],
     reth && ["RETH", "16 B", [["virtual address", hex(p.remote_addr, 8)], ["R_Key", hex(p.key, 8)], ["DMA length", p.message_len]], "Only the first packet of a message says where the data goes."],
-    aeth && ["AETH", "4 B", [["syndrome", `${hex(SYNDROMES[p.syndrome][0], 2)}, ${SYNDROMES[p.syndrome][1]}`], ["MSN", p.msn]], "The syndrome tells an ACK from each kind of NAK."],
+    aeth && ["AETH", "4 B", [["syndrome", `${hex(SYNDROMES[p.syndrome][0], 2)}, ${SYNDROMES[p.syndrome][1]}`], ["MSN", p.msn]], p.syndrome === "receiver_not_ready" ? "The low bits of the syndrome ask for a wait. The model always sends code 14, and waits for rnr_delay instead." : p.syndrome === "ack" ? "0x1F means no credit count. A real QP with its own receive queue would report how many receives are posted." : "The syndrome tells an ACK from each kind of NAK."],
     OPCODES[p.opcode][1].includes("Immediate") && ["ImmDt", "4 B", [["immediate", hex(p.immediate, 8)]], "Handed to the receiver in its CQE."],
     p.opcode === "congestion_notification" && ["Reserved", "16 B", [], "A CNP is a BTH and sixteen reserved bytes."],
     p.payload_len > 0 && ["Payload", `${p.payload_len + f.pad} B`, [["data", `${p.payload_len} B`], ["pad", `${f.pad} B`]], "Padded to a multiple of four bytes."],
@@ -209,15 +215,17 @@ function headersOf(f) {
   ].filter(Boolean);
 }
 
-function packet({ after, packetId, view, onLose }) {
-  const f = after.wire.find((flight) => flight.id === packetId);
+function packet({ before, after, packetId, view, beat, onLose, onRestore }) {
+  // A packet the reader has just lost is gone from the cable but not from here.
+  const f = (beat?.byHand ? before : after).wire.find((flight) => flight.id === packetId);
   if (!f) return [empty("Choose a packet on a cable to see its headers, or to lose it.")];
   const headers = headersOf(f);
   const chosen = headers.find(([name]) => name === view.header) ?? headers.find(([name]) => name === "BTH") ?? headers[1];
   return [
     el("div", { class: "rs-pager" }, heading(f.frame === "roce" ? `${packetName(f.packet)}${f.packet.opcode === "congestion_notification" ? "" : `, PSN ${f.packet.psn}`}` : `PFC ${f.frame === "pause" ? "pause" : "resume"}`, f.frame === "roce" ? `${HOSTS[f.from]} to ${HOSTS[1 - f.from]}, ${f.wire_length} B on the wire` : `to host ${HOSTS[1 - f.from]}`),
-      f.hop !== "in_switch" && el("button", { type: "button", class: "rs-lose", onclick: () => onLose(f) }, "Lose this packet")),
-    el("div", { class: "rs-headers", role: "group", "aria-label": "Headers" }, headers.map(([name, bytes]) => el("button", { type: "button", "aria-pressed": String(name === chosen[0]), onclick: () => view.choose(name) }, name, el("span", {}, bytes)))),
+      beat?.byHand ? el("button", { type: "button", onclick: onRestore }, "Put it back")
+        : f.hop !== "in_switch" && el("button", { type: "button", class: "rs-lose", onclick: () => onLose(f) }, "Lose this packet")),
+    el("div", { class: "rs-headers", role: "group", "aria-label": "Headers" }, headers.map(([name, bytes]) => el("button", { type: "button", "data-key": name, "aria-pressed": String(name === chosen[0]), onclick: () => view.choose(name) }, name, el("span", {}, bytes)))),
     el("div", { class: "rs-columns" }, el("div", { class: "rs-column" }, chosen[2].map(([name, v]) => row(name, v))), el("p", { class: "rs-empty" }, chosen[3])),
   ];
 }

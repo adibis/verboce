@@ -45,6 +45,8 @@ and no atomics, context caching, PCIe or address translation. Where hardware may
 
 - One key serves as both the local and the remote key of a region.
 - Answers leave a port before requests.
+- An ACK carries no credit count, and the wait after a receiver-not-ready NAK
+  is a setting instead of a code in that NAK.
 - The switch spreads its marks evenly instead of drawing lots, and its buffer
   is not shared between ports. Only the switch sends pause frames.
 - DCQCN follows the 2015 paper, with a gain of 1/16 instead of the 1/256 it

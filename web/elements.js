@@ -14,6 +14,15 @@ function fill(node, attrs, children) {
   return node;
 }
 
+/** Replaces what a container holds without losing the keyboard's place: the
+    element with the same data-key gets the focus back. */
+export function refill(container, ...children) {
+  const active = document.activeElement;
+  const key = active && container.contains(active) ? active.dataset.key : undefined;
+  container.replaceChildren(...children);
+  if (key !== undefined) container.querySelector(`[data-key="${key}"]:not(:disabled)`)?.focus({ preventScroll: true });
+}
+
 /** Lets a drawn thing be used like a button. */
 export const pressable = (label, action) => ({
   tabindex: 0, role: "button", "aria-label": label, onclick: action,

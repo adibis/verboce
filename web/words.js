@@ -7,7 +7,10 @@ const LINE = 65536;
 
 export const hex = (n, width = 4) => "0x" + n.toString(16).toUpperCase().padStart(width, "0");
 export const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
-export const percent = (share) => `${Math.round((share / LINE) * 100)}%`;
+export const percent = (share) => {
+  const n = (share / LINE) * 100;
+  return `${n < 10 ? Number(n.toFixed(1)) : Math.round(n)}%`;
+};
 export const size = (n) => (n >= 1024 && n % 1024 === 0 ? `${n / 1024}k` : String(n));
 export const kilobytes = (n) => `${(n / 1024).toFixed(1)} KB`;
 
@@ -105,6 +108,21 @@ export const noteText = (n) => {
   return text[0].toUpperCase() + text.slice(1);
 };
 export const isBad = (n) => NOTES[n.kind].bad === true || (n.kind === "completion_written" && n.status !== "success");
+
+// Where the model is simpler than a real NIC, for a reader to know.
+export const LEFT_OUT = [
+  ["Time", "Ticks only order events. They predict nothing about a real part."],
+  ["Queue entries and keys", "The WQE fields follow the mlx5 layout; other vendors arrange them differently. One key serves as lkey and rkey."],
+  ["Unsignaled work", "Its queue slot is free again once it is acknowledged. Real software may reuse it only after it has polled a later, signaled completion."],
+  ["Receiver not ready", "A real responder chooses the wait and sends it in the RNR NAK. Here the setting rnr_delay decides."],
+  ["Credits", "ACKs carry no credit count. A real QP with its own receive queue reports how many receives are posted."],
+  ["PFC", "A pause lasts until the resume. A real one names a time and runs out unless it is repeated. Only host a and host b are ever paused, so bursts from other hosts can overflow the buffer with PFC on."],
+  ["ECN", "The switch spreads its marks evenly instead of drawing lots. Its thresholds are far lower than in a data center, to suit short programs."],
+  ["DCQCN", "It follows the 2015 paper with a gain of 1/16 in place of 1/256 and a short byte counter, so that a short program shows it working. The floor of 1/16 of line rate is this model's choice."],
+  ["Failure", "A responder whose QP fails has no completion to show for it. Real software learns of it from an asynchronous event."],
+  ["Not here at all", "More than one connection, setting a connection up, atomics, context caches, PCIe and address translation."],
+];
+
 export const STATEMENTS = [
   ["Memory", [
     ["reg a.src 4096 write read", "Register memory. write and read are what the peer may do"],

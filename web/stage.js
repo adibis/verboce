@@ -4,7 +4,7 @@
 // rest it is quiet. A beat lights only what it touches, in causal order, and
 // leaves one block solid.
 
-import { el, pressable, svg } from "./elements.js";
+import { pressable, refill, svg } from "./elements.js";
 import { BLOCK_VALUES, missing } from "./story.js";
 import { HOSTS, isBad, kilobytes, packetName } from "./words.js";
 
@@ -20,7 +20,7 @@ const BLOCKS = {};
   ["cqe", "CQE Gen"], ["psn", "PSN Check"], ["parse", "RX Parser"], ["context", "QP Context"], ["respond", "Response Gen"], ["cnp", "CNP Gen"]]
   .forEach(([id, name], i) => { BLOCKS[id] = { name, x: 18 + (i % 3) * 142, y: 118 + Math.floor(i / 3) * 70, w: 122, h: 54 }; });
 const ROUTES = {
-  "sq fetch": "M131 70V115", "fetch limiter": "M140 145H157", "limiter build": "M282 145H299", "fetch build": "M140 145H299", "fetch keys": "M79 172V185",
+  "sq fetch": "M131 70V115", "fetch limiter": "M140 145H157", "limiter build": "M282 145H299", "fetch build": "M140 145H299", "fetch keys": "M79 172V185", "replay keys": "M336 188V178H79V185", "respond keys": "M160 355H150V206H143",
   "memory dma": "M292 70V205H285", "dma memory": "M282 205H292V73", "dma build": "M262 188V180H336V175", "memory build": "M316 70V115",
   "build replay": "M390 172V185", "keys dma": "M140 226H157", "replay dma": "M302 226H285", "parse replay": "M363 258V245", "parse psn": "M302 285H285",
   "parse limiter": "M302 272H292V160H285", "psn keys": "M160 274H150V206H143", "replay cqe": "M330 242V250H79V255", "psn cqe": "M160 296H143",
@@ -30,6 +30,8 @@ const CABLES = { out: 145, in: 285, near: [442, 631], far: [785, 974] };
 const SWITCH = { x: 633, y: 98, w: 150, h: 236 };
 const TANK = { top: 142, bottom: 284, w: 38, xs: [643, 735] };
 const STAGE_MS = 200;
+// How much of the drawing a small screen shows: one host and its port.
+const NARROW = 512;
 
 const text = (x, y, content, className, anchor = "start") => svg("text", { x, y, class: className, "text-anchor": anchor }, content);
 const mirror = (h, x, w = 0) => (h === 0 ? x : WIDTH - x - w);
@@ -49,8 +51,16 @@ export class Stage {
 
   /** Shows everything, or on a small screen only one place. */
   look(place) {
-    const views = { all: [0, WIDTH], 0: [0, 500], 1: [WIDTH - 500, 500], switch: [458, 500] };
+    const views = { all: [0, WIDTH], 0: [0, NARROW], 1: [WIDTH - NARROW, NARROW], switch: [440, 536] };
+    this.narrow = place !== "all";
+    this.place = place;
+    this.hideOthers();
     this.root.setAttribute("viewBox", `${views[place][0]} 0 ${views[place][1]} ${HEIGHT}`);
+  }
+
+  /** What a small screen does not show must not take the focus either. */
+  hideOthers() {
+    for (const group of this.art.querySelectorAll("[data-place]")) group.setAttribute("visibility", this.narrow && group.dataset.place !== String(this.place) ? "hidden" : "visible");
   }
 
   /** A new run. What it never uses is left out from the start, so that
@@ -68,7 +78,7 @@ export class Stage {
   }
 
   /** Draws beat number "count", the count of beats told so far. Returns how
-      long its stages take when they are played. */
+      long it takes, when played, until its main block turns solid. */
   draw(count, { resting = false, still = false, tempo = 1 } = {}) {
     const beat = this.beats[count - 1];
     const after = this.states[beat ? (resting ? beat.from : beat.to) : 0];
@@ -79,7 +89,7 @@ export class Stage {
     const lights = new Map();
     for (const id of walk.stages.flat()) if (!lights.has(id)) lights.set(id, lights.size * gap);
     const end = lights.size * gap;
-    const parts = [0, 1].map((h) => this.drawHost(h, after, before, beat, walk, lights, end));
+    const parts = [0, 1].map((h) => svg("g", { "data-place": h }, this.drawHost(h, after, before, beat, walk, lights, end)));
     parts.push(this.drawSwitch(after, resting ? null : beat), this.drawCables(after));
 
     const arrows = [];
@@ -98,7 +108,8 @@ export class Stage {
     });
     this.art.replaceChildren(...parts.flat(), ...arrows, ...badges.map((badge) => badge.node), ...this.drawMissing(resting ? count - 1 : count));
     this.root.classList.toggle("rs-still", still);
-    return still ? 0 : end + (end > 0 ? gap : 0);
+    this.hideOthers();
+    return still ? 0 : end;
   }
 
   drawHost(h, after, before, beat, walk, lights, end) {
@@ -127,7 +138,7 @@ export class Stage {
     const { marking, pausing, buffer, slowdown } = after.config;
     const acts = beat?.place === "switch";
     const bad = acts && beat.bad;
-    const inside = svg("g", { class: `rs-switch${acts ? " rs-lit" : ""}${bad ? " rs-fault" : ""}`, ...pressable("Switch: show its queues", () => this.onBlock("Switch", null)) },
+    const inside = svg("g", { "data-place": "switch", class: `rs-switch${acts ? " rs-lit" : ""}${bad ? " rs-fault" : ""}`, ...pressable("Switch: show its queues", () => this.onBlock("Switch", null)) },
       svg("rect", { x, y, width: w, height: h, rx: 8, class: "rs-frame" }), text(x + 12, y + 19, "Switch", "rs-title"));
     if (acts) {
       const of = (kind) => beat.notes.find((n) => n.kind === kind);
@@ -189,7 +200,9 @@ export class Stage {
     }
     return [...groups].map(([key, lost]) => {
       const [from, hop] = key.split(" ");
-      const middle = hop === "to_switch" ? (CABLES.near[0] + CABLES.near[1]) / 2 : (CABLES.far[0] + CABLES.far[1]) / 2;
+      // A small screen shows only the end of the cable at the host.
+      const [start, stop] = hop === "to_switch" ? CABLES.near : CABLES.far;
+      const middle = !this.narrow ? (start + stop) / 2 : hop === "to_switch" ? start + 22 : stop - 22;
       const name = ({ kind, psn }) => (kind === "congestion_notification" ? "CNP" : kind === "acknowledge" ? `ACK ${psn}` : String(psn));
       const says = lost.length > 2 ? `${lost.length} lost` : `${lost.map(name).join(", ")} lost`;
       const wide = says.length * 7 + 16;
@@ -201,37 +214,74 @@ export class Stage {
   /** The packets on the cables at one moment. "focus" is the one this beat is
       about, "hidden" one that has yet to leave. */
   drawWire(wire, now, focus = null, hidden = null) {
-    const chips = wire.filter((f) => f.hop !== "in_switch" && f.id !== hidden && (f.sent_at <= now || f.arrives_at > now)).map((f) => {
+    const cables = new Map();
+    for (const f of wire) {
+      if (f.hop === "in_switch" || f.id === hidden) continue;
       // The module gives the time the last bit leaves. A packet is drawn from
       // its first bit, or two in a row would sit on the same spot.
       const first = f.sent_at - Math.max(1, Math.ceil(f.wire_length / 1024));
       const done = Math.min(1, Math.max(0, (now - first) / (f.arrives_at - first)));
-      const control = f.frame !== "roce";
-      const cnp = !control && f.packet.opcode === "congestion_notification";
-      const ack = !control && f.packet.opcode === "acknowledge";
-      const bad = f.frame === "pause" || (ack && f.packet.syndrome !== "ack");
-      const solid = f.id === focus;
-      const chosen = f.id === this.chosen;
-      // One name at a time: the packet the reader chose, or else this beat's.
-      const named = chosen || (solid && this.chosen === null);
-      const says = control ? (f.frame === "pause" ? "XOFF" : "XON") : cnp ? "CNP" : String(f.packet.psn % 100).padStart(2, "0");
-      const wide = says.length * 7 + 12;
-      const [start, stop] = f.hop === "to_switch" ? CABLES.near : CABLES.far;
-      const x = start + 4 + wide / 2 + done * (stop - start - wide - 12);
-      const name = control ? `PFC ${f.frame === "pause" ? "pause" : "resume"}` : packetName(f.packet).split(",")[0];
-      // A name extends away from the host, never over its blocks.
-      const leans = (f.from === 0) === (f.hop === "to_switch");
-      const ce = !control && f.packet.ecn === "congested";
-      return { solid, node: svg("g", {
-        class: `rs-packet${solid ? " rs-solid" : ""}${chosen ? " rs-chosen" : ""}${bad ? " rs-fault" : ""}${ce ? " rs-ce" : ""}`, transform: `translate(${mirror(f.from, x)} ${f.hop === "to_switch" ? CABLES.out : CABLES.in})`,
-        ...pressable(`${name}${control ? "" : `, PSN ${f.packet.psn}`}${ce ? ", marked CE" : ""}. Show its headers.`, () => this.onPacket(f.id)),
-      }, svg("title", {}, control || cnp ? name : `${name}, PSN ${f.packet.psn}`), svg("rect", { x: -wide / 2, y: -13, width: wide, height: 26, rx: 5 }), text(0, 4.5, says, null, "middle"),
-      (named || ce) && text(named ? (leans ? -wide / 2 : wide / 2) : 0, -20, named ? `${name}${control || cnp ? "" : ` ${f.packet.psn}`}${ce ? ", CE" : ""}` : "CE", "rs-packet-name", !named ? "middle" : leans ? "start" : "end")) };
-    });
-    // The oldest goes on top, so that a crowd hides its tail, not its head;
-    // the one this beat is about goes on top of them all.
-    this.packets.replaceChildren(...chips.reverse().sort((p, q) => p.solid - q.solid).map((chip) => chip.node));
+      const key = `${f.from} ${f.hop}`;
+      cables.set(key, [...(cables.get(key) ?? []), { f, done }]);
+    }
+    const chips = [];
+    for (const list of cables.values()) {
+      const [start, stop] = list[0].f.hop === "to_switch" ? CABLES.near : CABLES.far;
+      // A crowd is drawn as a few chips that each stand for several packets.
+      list.sort((p, q) => p.done - q.done || q.f.id - p.f.id);
+      const room = stop - start - 8;
+      const each = list.length * 28 > room ? Math.ceil(list.length / Math.floor(room / 50)) : 1;
+      const groups = [];
+      for (let i = 0; i < list.length; i += each) groups.push(list.slice(i, i + each));
+      const placed = groups.map((group) => {
+        const names = group.map(({ f }) => label(f));
+        const says = group.length > 1 ? `${names.at(-1)}–${names[0]}` : names[0];
+        const wide = says.length * 7 + 12;
+        return { group, says, wide, x: start + 4 + wide / 2 + group.at(-1).done * (stop - start - wide - 12) };
+      });
+      // Neighbours are moved apart, first towards the far end, then back.
+      for (let i = 1; i < placed.length; i++) placed[i].x = Math.max(placed[i].x, placed[i - 1].x + (placed[i - 1].wide + placed[i].wide) / 2 + 2);
+      let limit = stop - 8;
+      for (const chip of placed.toReversed()) {
+        chip.x = Math.min(chip.x, limit - chip.wide / 2);
+        limit = chip.x - chip.wide / 2 - 2;
+      }
+      for (const chip of placed) chips.push(this.drawChip(chip, focus));
+    }
+    // The one this beat is about goes on top.
+    refill(this.packets, ...chips.sort((p, q) => p.solid - q.solid).map((chip) => chip.node));
   }
+
+  drawChip({ group, says, wide, x }, focus) {
+    const pick = group.find(({ f }) => f.id === this.chosen) ?? group.find(({ f }) => f.id === focus) ?? group.at(-1);
+    const { f } = pick;
+    const solid = group.some((p) => p.f.id === focus);
+    const chosen = f.id === this.chosen;
+    // One name at a time: the packet the reader chose, or else this beat's.
+    // A small screen has no room for it, and the sentence says it too.
+    const named = !this.narrow && (chosen || (solid && this.chosen === null));
+    const control = f.frame !== "roce";
+    const bad = f.frame === "pause" || (!control && f.packet.opcode === "acknowledge" && f.packet.syndrome !== "ack");
+    const ce = !control && f.packet.ecn === "congested";
+    const name = control ? `PFC ${f.frame === "pause" ? "pause" : "resume"}` : packetName(f.packet).split(",")[0];
+    const number = control || f.packet.opcode === "congestion_notification" ? "" : ` ${f.packet.psn}`;
+    // A name extends away from the host, never over its blocks.
+    const leans = (f.from === 0) === (f.hop === "to_switch");
+    const shown = !this.narrow || (this.place === "switch" ? true : Number(this.place) === (f.hop === "to_switch" ? f.from : 1 - f.from));
+    return { solid: solid || chosen, node: svg("g", {
+      visibility: shown ? "visible" : "hidden",
+      class: `rs-packet${solid ? " rs-solid" : ""}${chosen ? " rs-chosen" : ""}${bad ? " rs-fault" : ""}${ce ? " rs-ce" : ""}`, "data-key": f.id,
+      transform: `translate(${mirror(f.from, x)} ${f.hop === "to_switch" ? CABLES.out : CABLES.in})`,
+      ...pressable(`${name}${number && `, PSN${number}`}${ce ? ", marked CE" : ""}${group.length > 1 ? `, and ${group.length - 1} more` : ""}. Show its headers.`, () => this.onPacket(f.id)),
+    }, svg("title", {}, `${name}${number}`), svg("rect", { x: -wide / 2, y: -13, width: wide, height: 26, rx: 5 }), text(0, 4.5, says, null, "middle"),
+    (named || ce) && text(named ? (leans ? -wide / 2 : wide / 2) : 0, -20, named ? `${name}${number}${ce ? ", CE" : ""}` : "CE", "rs-packet-name", !named ? "middle" : leans ? "start" : "end")) };
+  }
+}
+
+// Two digits of the PSN: more would not fit a busy cable.
+function label(f) {
+  if (f.frame !== "roce") return f.frame === "pause" ? "XOFF" : "XON";
+  return f.packet.opcode === "congestion_notification" ? "CNP" : String(f.packet.psn % 100).padStart(2, "0");
 }
 
 function value([, was], [prefix, is, suffix]) {

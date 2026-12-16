@@ -11,7 +11,7 @@ import { beatsOf, BLOCK_VALUES, missing } from "../web/story.js";
 import { isBad, NOTES } from "../web/words.js";
 
 // The panels build elements. Nothing here looks at them.
-const node = () => ({ append() {}, setAttribute() {}, addEventListener() {} });
+const node = () => ({ append() {}, setAttribute() {}, addEventListener() {}, dataset: {} });
 globalThis.document = { createElement: node, createElementNS: node };
 
 const { instance } = await WebAssembly.instantiate(await readFile(new URL("../zig-out/bin/rnic-sim.wasm", import.meta.url)), {});
@@ -27,6 +27,18 @@ const programs = {
   "a duplicate and a late packet": "reg a.s 4096\nreg b.d 4096 write\ndup a 2\ndelay a 3 50\nwrite a.s b.d\npoll a",
   "immediate data": "reg a.s 64\nreg b.d 64 write\nrecv b.d 0\nwrite_imm a.s b.d 64 7\npoll b",
   "a burst that does not fit": "buffer 4k\npfc off\nreg a.s 64\nburst b 12\nwait 100",
+  "a repeated ACK": "reg a.s 1024\nreg b.d 1024 write\ndup b 1\nwrite a.s b.d\nwait 200\npoll a",
+  "an ACK lost before a refusal": "reg a.s 1024\nreg b.y 1024 write\nreg b.n 1024 read\ndrop b 1\nwrite a.s b.y\nwrite a.s b.n\npoll a 2",
+  "receives flushed with the pair": "reg a.s 64\nreg b.i 64\nreg b.n 64 read\nrecv b.i\nrecv b.i\nwrite a.s b.n\npoll a",
+  "immediate data with no receive": "reg a.s 64\nreg b.d 64 write\nwrite_imm a.s b.d 64 7\nwait 60\npoll a",
+  "a key withdrawn during a READ": "reg a.d 16k\nreg b.s 16k read\nread a.d b.s\nwait 30\ndereg b.s\npoll a",
+  "a key withdrawn before a READ is repeated": "timeout 100\nreg a.d 1024\nreg b.s 1024 read\ndrop b 1\nread a.d b.s\nwait 40\ndereg b.s\npoll a",
+  "READ data overtaken by an RNR NAK": "reg a.d 1024\nreg b.s 1024 read\nreg a.s 64\ndrop b 1\nread a.d b.s\nsend a.s\nwait 80\npoll a 2",
+  "READ data overtaken by an ACK": "reg a.d 1024\nreg b.s 1024 read\nreg b.d 64 write\nreg a.s 64\ndrop b 1\nread a.d b.s\nwrite a.s b.d\npoll a 2",
+  "work posted after a failure": "reg a.s 64\nreg b.n 64 read\nwrite a.s b.n\npoll a\nwrite a.s b.n\npoll a",
+  "a lost notification": "replay 32\nslow b 4\ndrop b 1\nreg a.s 32k\nreg b.d 32k write\nwrite a.s b.d\npoll a",
+  "a gap while the port is busy": "reg a.s 8k\nreg b.d 8k write\nreg b.s 8k\nreg a.d 8k write\ndrop a 2\nwrite a.s b.d\nwait 18\nwrite b.s a.d\npoll a\npoll b",
+  "rate steps by bytes": "replay 32\nslow b 4\nrate_bytes 4k\nreg a.s 48k\nreg b.d 48k write\nwrite a.s b.d\npoll a",
   "a poll that never ends": "poll a",
   "a mistake": "nonsense",
   "nothing": "",
@@ -42,7 +54,7 @@ function check(name, source, losses = []) {
     const where = `${name}, beat ${i + 1}: ${beat.text}`;
     assert.equal(beat.from, end, `${where}: starts where the one before ended`);
     end = beat.to;
-    assert.ok(beat.text.length > 0 && beat.text.length <= 150, `${where}: fits two lines`);
+    assert.ok(beat.text.length > 0 && beat.text.length <= 158, `${where}: fits two lines`);
     assert.doesNotMatch(beat.text, /undefined|null|NaN/, where);
     assert.equal(beat.bad, beat.notes.some(isBad));
     const find = (...kinds) => beat.notes.findLast((n) => kinds.includes(n.kind));

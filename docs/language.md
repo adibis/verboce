@@ -61,7 +61,9 @@ A read request takes one replay entry however much data it asks for.
 | `wait N` | Let N ticks pass |
 
 `write`, `write_imm`, `read` and `send` take two more words at the end.
-`unsignaled` asks for no completion unless the request fails. `fence` holds
+`unsignaled` asks for no completion unless the request fails. Its place in the
+queue is free again once it is acknowledged; real software may reuse it only
+after polling a later, signaled completion. `fence` holds
 the request back until every earlier READ has finished.
 
 ## Faults
@@ -75,4 +77,4 @@ hit.
 | `drop a [N]` | Lose the Nth packet a sends |
 | `dup a [N]` | Deliver it twice |
 | `delay a N T` | Hold it back for T more ticks |
-| `burst b N` | Other hosts send N packets of a kilobyte towards b at once. They fill the switch's queue. |
+| `burst b N` | Other hosts send N packets of a kilobyte towards b at once. They fill the switch's queue. Nobody pauses those hosts, so a large burst can overflow it even with `pfc` on. |
