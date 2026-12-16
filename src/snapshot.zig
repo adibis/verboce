@@ -7,7 +7,7 @@
 
 const std = @import("std");
 const psn = @import("psn.zig");
-const requester = @import("requester.zig");
+const queue_pair = @import("queue_pair.zig");
 const Session = @import("session.zig").Session;
 
 const Json = std.json.Stringify;
@@ -33,7 +33,43 @@ pub fn write(session: *Session, out: *std.Io.Writer) Json.Error!void {
     for (sim.link.occupied, 0..) |used, i| {
         if (!used) continue;
         const f = &sim.link.flights[i];
-        try j.write(.{ .id = f.id, .from = f.from, .sent_at = f.sent_at, .arrives_at = f.arrives_at, .packet = f.packet });
+        try j.write(.{
+            .id = f.id,
+            .frame = f.frame,
+            .hop = f.hop,
+            .from = f.from,
+            .sent_at = f.sent_at,
+            .arrives_at = f.arrives_at,
+            .packet = f.packet,
+            .dest_qp = queue_pair.number(~f.from),
+            .priority = f.packet.priority(),
+            .pad = f.packet.pad(),
+            .wire_length = f.packet.wireLength(),
+        });
+    }
+    try j.endArray();
+
+    try j.objectField("ports");
+    try j.beginArray();
+    for (&sim.ports) |*port| {
+        try j.beginObject();
+        try field(&j, "bytes", port.bytes);
+        try field(&j, "from_peer", port.from_peer);
+        try field(&j, "pausing", port.pausing);
+        try field(&j, "head_done", port.head_done);
+        try field(&j, "marked", port.marked);
+        try field(&j, "dropped", port.dropped);
+        try field(&j, "pauses", port.pauses);
+        try field(&j, "peak", port.peak);
+        try j.objectField("queue");
+        try j.beginArray();
+        var i: u32 = 0;
+        while (port.queue.at(i)) |entry| : (i += 1) try j.write(.{
+            .flight = if (entry.flight) |slot| @as(?u32, sim.link.flights[slot].id) else null,
+            .bytes = entry.bytes,
+        });
+        try j.endArray();
+        try j.endObject();
     }
     try j.endArray();
 
@@ -68,6 +104,7 @@ fn host(session: *Session, h: u1, j: *Json) Json.Error!void {
 
     try j.objectField("qp");
     try j.write(.{
+        .number = queue_pair.number(h),
         .state = it.qp.state,
         .next_psn = rq.next_psn,
         .send_psn = rq.send_psn,
@@ -76,10 +113,30 @@ fn host(session: *Session, h: u1, j: *Json) Json.Error!void {
         .receiver_retries_left = rq.receiver_retries_left,
         .timer = rq.timer,
         .wait_until = rq.wait_until,
-        .stall = requester.stall(&session.sim, h),
+        .waiting = session.sim.waiting(h),
+        .paused = it.paused,
+        .sends_posted = rq.posted,
+        .receives_posted = rs.posted,
+        .completions_written = it.completions.written,
         .expected_psn = rs.expected_psn,
         .msn = rs.msn,
         .complained = rs.complained,
+        .notify = rs.notify,
+        .notify_after = rs.notify_after,
+    });
+    const limiter = it.qp.limiter;
+    try j.objectField("limiter");
+    try j.write(.{
+        .phase = limiter.phase(),
+        .rate = limiter.rate,
+        .target = limiter.target,
+        .alpha = limiter.alpha,
+        .timer = limiter.timer,
+        .bytes = limiter.bytes,
+        .timer_steps = limiter.timer_steps,
+        .byte_steps = limiter.byte_steps,
+        .next_send_at = limiter.next_send_at,
+        .cuts = limiter.cuts,
     });
     try field(j, "counters", it.qp.counters);
 

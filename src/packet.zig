@@ -24,6 +24,7 @@ pub const Opcode = enum(u8) {
     read_response_last = 0x0F,
     read_response_only = 0x10,
     acknowledge = 0x11,
+    congestion_notification = 0x81,
 
     pub fn isReadResponse(self: Opcode) bool {
         return switch (self) {
@@ -63,6 +64,12 @@ pub const Opcode = enum(u8) {
         return self == .write_last_imm or self == .write_only_imm;
     }
 
+    /// Notifications have a traffic class of their own, so that the queue
+    /// they report on cannot hold them up.
+    pub fn isPriority(self: Opcode) bool {
+        return self == .congestion_notification;
+    }
+
     /// Acknowledgements, and the read responses that stand in for one.
     pub fn carriesSyndrome(self: Opcode) bool {
         return switch (self) {
@@ -81,6 +88,9 @@ pub const Syndrome = enum(u8) {
     remote_operation_error = 0x63,
 };
 
+/// The two-bit field in the IP header that a congested switch writes to.
+pub const Ecn = enum(u2) { not_capable = 0b00, capable = 0b10, congested = 0b11 };
+
 pub const Packet = struct {
     opcode: Opcode = .acknowledge,
     psn: Psn = 0,
@@ -93,4 +103,28 @@ pub const Packet = struct {
     syndrome: Syndrome = .ack,
     msn: u24 = 0,
     payload_len: u32 = 0,
+    ecn: Ecn = .capable,
+
+    /// The Ethernet priority it travels at. Only the first is lossless, and
+    /// so only it can be paused.
+    pub fn priority(self: Packet) u3 {
+        return if (self.opcode.isPriority()) 6 else 3;
+    }
+
+    /// Padding that brings the payload to a whole number of words.
+    pub fn pad(self: Packet) u2 {
+        return @truncate(0 -% self.payload_len);
+    }
+
+    /// Every byte that takes up room in a switch: Ethernet, IPv4, UDP and
+    /// base transport headers, whichever extended headers this opcode has,
+    /// the padded payload and both checksums.
+    pub fn wireLength(self: Packet) u32 {
+        var len: u32 = 14 + 20 + 8 + 12 + 4 + 4;
+        if (self.opcode.carriesAddress()) len += 16;
+        if (self.opcode.carriesSyndrome()) len += 4;
+        if (self.opcode.carriesImmediate()) len += 4;
+        if (self.opcode == .congestion_notification) len += 16;
+        return len + self.payload_len + self.pad();
+    }
 };

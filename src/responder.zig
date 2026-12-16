@@ -194,6 +194,7 @@ fn checked(sim: *Sim, host: u1, key: u32, addr: u32, len: u32, use: memory.Use) 
 fn refuse(sim: *Sim, host: u1, at: psn.Psn, syndrome: packet.Syndrome) void {
     const rs = &sim.hosts[host].qp.responder;
     rs.complained = true;
+    sim.hosts[host].qp.counters.naks_sent += 1;
     answer(sim, host, .{ .acknowledge = .{ .psn = at, .syndrome = syndrome, .msn = rs.msn } });
 }
 

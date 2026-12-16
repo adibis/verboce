@@ -39,12 +39,28 @@ pub const Kind = enum {
     completion_written,
     completion_lost,
     pair_failed,
+    // In the switch. The host is the one whose traffic it concerns.
+    packet_queued,
+    packet_marked,
+    packet_dropped,
+    packet_forwarded,
+    other_queued,
+    other_forwarded,
+    other_dropped,
+    pause_sent,
+    unpause_sent,
+    pause_arrived,
+    unpause_arrived,
+    congestion_seen,
+    rate_cut,
+    rate_raised,
 };
 
 pub const Note = struct {
     kind: Kind,
     host: u1,
-    /// Sequence number, work id or key, as fits the kind.
+    /// Sequence number, work id, key, or share of line rate, as fits the
+    /// kind.
     value: u32 = 0,
     bytes: u32 = 0,
     opcode: ?packet.Opcode = null,

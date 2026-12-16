@@ -158,7 +158,7 @@ pub const Session = struct {
         if (self.status == .stopped or self.status == .invalid) return;
         const finished = self.next_statement == self.program.count;
         self.line = if (finished) 0 else self.program.statements[self.next_statement].line;
-        self.status = if (self.nextLineTime() != null or self.sim.next() != null) .running else if (finished) .done else .stuck;
+        self.status = if (self.nextLineTime() != null or !self.sim.quiet()) .running else if (finished) .done else .stuck;
         self.message = if (self.status == .stuck) "this line waits for a completion that will never come" else "";
     }
 
@@ -219,6 +219,7 @@ pub const Session = struct {
                 self.polled = 0;
             },
             .wait => |ticks| pause = ticks,
+            .burst => |others| self.sim.burst(others.host, others.count),
             .fault => |fault| self.sim.link.arm(fault) catch
                 return self.stop(statement.line, "too many faults are waiting to happen"),
         }

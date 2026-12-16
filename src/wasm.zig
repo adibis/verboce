@@ -13,7 +13,7 @@ const Session = rnic.session.Session;
 
 /// Raised whenever a call or the JSON changes shape, so that a page and a
 /// module from different releases can tell.
-const interface_version = 1;
+const interface_version = 2;
 
 var session: Session = undefined;
 // One byte over the limit, so that a program that is too long arrives as

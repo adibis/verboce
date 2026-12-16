@@ -40,6 +40,8 @@ pub const Action = union(enum) {
     poll: struct { host: u1, count: u32 },
     wait: u32,
     fault: link.Fault,
+    /// Other hosts' packets, sent towards this one.
+    burst: struct { host: u1, count: u32 },
 };
 
 pub const Statement = struct { line: u32, action: Action };
@@ -100,6 +102,7 @@ pub const Program = struct {
             },
             .poll => .{ .poll = .{ .host = try r.host(), .count = if (r.more()) try r.number(1, 64) else 1 } },
             .wait => .{ .wait = try r.number(1, 100_000) },
+            .burst => .{ .burst = .{ .host = try r.host(), .count = try r.number(1, 256) } },
             .drop => .{ .fault = .{ .kind = .drop, .host = try r.host(), .countdown = try r.nth() } },
             .dup => .{ .fault = .{ .kind = .duplicate, .host = try r.host(), .countdown = try r.nth() } },
             .delay => .{ .fault = .{ .kind = .delay, .host = try r.host(), .countdown = try r.nth(), .delay = try r.number(1, 100_000) } },
@@ -124,6 +127,30 @@ pub const Program = struct {
             .replay => c.replay = try r.number(2, 32),
             .cq => c.completions = try r.number(1, completion.max_entries),
             .psn => c.first_psn = @intCast(try r.number(0, 0xFFFFFF)),
+            .slow => c.slowdown[try r.host()] = try r.number(1, 64),
+            .buffer => c.buffer = try r.number(256, 1024 * 1024),
+            .ecn => {
+                c.marking.enabled = !r.take("off");
+                if (!c.marking.enabled) return;
+                c.marking.low = try r.number(0, 1024 * 1024);
+                c.marking.high = try r.number(0, 1024 * 1024);
+                if (c.marking.high < c.marking.low) return r.fail("the second threshold cannot be below the first");
+                if (r.more()) c.marking.percent = try r.number(0, 100);
+            },
+            .pfc => {
+                c.pausing.enabled = !r.take("off");
+                if (!c.pausing.enabled) return;
+                c.pausing.stop = try r.number(1, 1024 * 1024);
+                c.pausing.go = try r.number(0, 1024 * 1024);
+                if (c.pausing.go >= c.pausing.stop) return r.fail("the host must be let go below the level that stopped it");
+            },
+            .dcqcn => {
+                c.congestion.enabled = !r.take("off");
+                if (c.congestion.enabled and !r.take("on")) return r.fail("expected on or off");
+            },
+            .cnp => c.congestion.notify_interval = try r.number(1, 100_000),
+            .rate_timer => c.congestion.period = try r.number(1, 100_000),
+            .rate_bytes => c.congestion.bytes = try r.number(1, 1024 * 1024),
         }
     }
 
@@ -154,8 +181,8 @@ pub const Program = struct {
     }
 };
 
-const Setting = enum { mtu, latency, timeout, retry, rnr_retry, rnr_delay, replay, cq, psn };
-const Verb = enum { reg, dereg, fill, write, write_imm, read, send, recv, poll, wait, drop, dup, delay };
+const Setting = enum { mtu, latency, timeout, retry, rnr_retry, rnr_delay, replay, cq, psn, slow, buffer, ecn, pfc, dcqcn, cnp, rate_timer, rate_bytes };
+const Verb = enum { reg, dereg, fill, write, write_imm, read, send, recv, poll, wait, drop, dup, delay, burst };
 
 fn hostOf(text: []const u8) ?u1 {
     if (text.len < 3 or text[1] != '.') return null;

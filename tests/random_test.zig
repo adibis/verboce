@@ -20,6 +20,13 @@ fn trial(seed: u64, faults: u32) !void {
         .replay = random.intRangeAtMost(u32, 2, 32),
         .retries = 7,
         .first_psn = random.int(u24),
+        .slowdown = .{ random.intRangeAtMost(u32, 1, 8), random.intRangeAtMost(u32, 1, 8) },
+        // Room for every byte both hosts can have on the way, so that only
+        // the faults asked for lose anything.
+        .buffer = 1024 * 1024,
+        .marking = .{ .enabled = random.boolean(), .percent = random.uintAtMost(u32, 100) },
+        .pausing = .{ .enabled = random.boolean(), .stop = random.intRangeAtMost(u32, 2, 40_000), .go = random.uintAtMost(u32, 1) },
+        .congestion = .{ .enabled = random.boolean(), .notify_interval = random.intRangeAtMost(u32, 1, 200) },
     }, slot * slots);
     defer h.destroy();
 
@@ -52,7 +59,11 @@ fn trial(seed: u64, faults: u32) !void {
         .delay = random.uintAtMost(u32, 3000),
     });
 
+    if (random.boolean()) h.sim.burst(random.int(u1), random.uintAtMost(u32, 60));
+
     try h.settle();
+    for (h.sim.hosts) |host| try std.testing.expect(!host.paused);
+    for (h.sim.ports) |port| try std.testing.expectEqual(0, port.bytes);
     try std.testing.expectEqual(.ready_to_send, h.sim.hosts[0].qp.state);
     for (0..count) |i| {
         const entry = h.sim.hosts[0].completions.pop() orelse return error.MissingCompletion;

@@ -10,6 +10,7 @@
 const completion = @import("completion.zig");
 const packet = @import("packet.zig");
 const psn = @import("psn.zig");
+const RateLimiter = @import("rate_limiter.zig").RateLimiter;
 const Ring = @import("ring.zig").Ring;
 
 const Psn = psn.Psn;
@@ -23,6 +24,11 @@ pub const max_reads = 4;
 const max_answers = 32;
 
 pub const State = enum { ready_to_send, failed };
+
+/// What one end is called in the packets sent to it.
+pub fn number(host: u1) u24 {
+    return 0x11 + @as(u24, host);
+}
 
 pub const SendWork = struct {
     id: u32,
@@ -115,6 +121,10 @@ pub const Responder = struct {
     /// After one NAK the responder stays quiet until the packet it asked for
     /// arrives; everything else in flight would only repeat the complaint.
     complained: bool = false,
+    /// A congested packet came in and its sender has not been told.
+    notify: bool = false,
+    /// End of the interval in which the sender may not be told again.
+    notify_after: ?u64 = null,
     /// Acknowledgements and read data leave in the order their requests came,
     /// which is what lets the requester read a skipped one as a loss.
     answers: Ring(Answer, max_answers) = .{},
@@ -125,11 +135,15 @@ pub const Counters = struct {
     packets_resent: u32 = 0,
     packets_received: u32 = 0,
     timeouts: u32 = 0,
+    naks_sent: u32 = 0,
+    congested_received: u32 = 0,
+    notifications_sent: u32 = 0,
 };
 
 pub const QueuePair = struct {
     state: State = .ready_to_send,
     requester: Requester,
     responder: Responder,
+    limiter: RateLimiter = .{},
     counters: Counters = .{},
 };

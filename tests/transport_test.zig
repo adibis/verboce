@@ -20,7 +20,7 @@ test "several requests posted at once each complete once, in order" {
 }
 
 test "requests are pipelined rather than sent one at a time" {
-    const h = try Harness.create(.{ .latency = 500 }, 4096);
+    const h = try Harness.create(.{ .latency = 250 }, 4096);
     defer h.destroy();
     for (0..4) |i| try h.post(.write, @intCast(i * 1024), 1024);
     try h.settle();
@@ -50,7 +50,7 @@ test "a long write drains a small replay buffer without help from the timer" {
 }
 
 test "the timer stays quiet on a long link" {
-    const h = try Harness.create(.{ .latency = 5000 }, 8192);
+    const h = try Harness.create(.{ .latency = 2500 }, 8192);
     defer h.destroy();
     try h.post(.write, 0, 8192);
     try h.post(.read, 0, 8192);
@@ -236,7 +236,7 @@ test "a fenced request waits for the READ before it, and a plain one does not" {
         try h.post(.read, 0, 1024);
         try h.postWith(.write, 1024, 1024, .{ .fence = fence });
         h.sim.run(h.sim.next().?);
-        try expectEqual(fence, rnic.requester.stall(&h.sim, 0) == .fenced);
+        try expectEqual(fence, h.sim.waiting(0) == .fenced);
         try h.settle();
         try h.expectStatus(0, &.{ .success, .success });
     }

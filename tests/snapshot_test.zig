@@ -10,7 +10,7 @@ const State = struct {
     now: u64,
     hosts: [2]struct {
         regions: []struct { name: []const u8, valid: bool, remote_write: bool },
-        qp: struct { next_psn: u32, stall: ?rnic.requester.Stall },
+        qp: struct { next_psn: u32, waiting: ?rnic.sim.Waiting },
         replay: []struct { psn: u32, waiting_to_resend: bool },
     },
     wire: []struct { id: u32, from: u1, packet: struct { opcode: rnic.packet.Opcode, psn: u32 } },

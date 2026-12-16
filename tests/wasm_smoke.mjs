@@ -24,7 +24,7 @@ const state = () => {
     new Uint8Array(sim.memory.buffer, sim.sim_state_at(), length)));
 };
 
-assert.equal(sim.sim_version(), 1);
+assert.equal(sim.sim_version(), 2);
 
 load(await readFile(new URL("../examples/lost-packet.rnic", here), "utf8"));
 while (state().wire.length === 0) assert.equal(sim.sim_step(1), 1);
