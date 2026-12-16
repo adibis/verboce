@@ -34,8 +34,8 @@
 
 /* Controls */
 .rs button, .rs select { font: inherit; color: var(--text); background: var(--page); border: 1px solid var(--line); border-radius: 6px; height: 32px; padding: 0 12px; cursor: pointer; white-space: nowrap; }
-.rs button:hover:not(:disabled) { border-color: var(--edge); color: var(--ink); }
-.rs button:disabled { color: var(--edge); cursor: default; }
+.rs button:hover:not(:disabled, [aria-disabled="true"]) { border-color: var(--edge); color: var(--ink); }
+.rs button:is(:disabled, [aria-disabled="true"]) { color: var(--edge); border-color: var(--line); cursor: default; }
 .rs :is(button, select, textarea, summary, input, [tabindex]):focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
 .rs-bar, .rs-moves { display: flex; gap: 8px; align-items: center; }
 .rs-bar > select { width: 236px; }
@@ -57,17 +57,17 @@
 .rs-more summary::-webkit-details-marker { display: none; }
 .rs-more > div { position: absolute; right: 0; top: 38px; z-index: 2; display: grid; gap: 10px; width: 230px; padding: 12px; background: var(--page); border: 1px solid var(--edge); border-radius: 6px; }
 .rs-more label { display: flex; justify-content: space-between; align-items: center; }
-.rs-statements { width: min(1040px, calc(100vw - 32px)); padding: 16px 20px; color: var(--text); background: var(--page); border: 1px solid var(--edge); border-radius: 8px; }
-.rs-statements::backdrop { background: rgb(15 23 42 / 45%); }
-.rs-statements form { float: right; }
-.rs-statements > div { columns: 2 340px; column-gap: 32px; }
-.rs-statements section { break-inside: avoid; margin-bottom: 14px; }
-.rs-statements dl { margin: 4px 0; }
-.rs-statements dt { color: var(--ink); }
-.rs-statements dd { margin: 0 0 4px; }
+.rs-dialog { width: min(1040px, calc(100vw - 32px)); padding: 16px 20px; color: var(--text); background: var(--page); border: 1px solid var(--edge); border-radius: 8px; }
+.rs-dialog::backdrop { background: rgb(15 23 42 / 45%); }
+.rs-dialog form { float: right; }
+.rs-dialog > div { columns: 2 340px; column-gap: 32px; }
+.rs-dialog section { break-inside: avoid; margin-bottom: 14px; }
+.rs-dialog dl { margin: 4px 0; }
+.rs-dialog dt { color: var(--ink); }
+.rs-dialog dd { margin: 0 0 4px; }
 
 /* The sentence for this step, above the place it is about. */
-.rs-caption { margin: 2px 0 0; padding: 0 12px; width: min(660px, 100%); min-height: 50px; border-left: 4px solid var(--hue); color: var(--ink); font-size: 17px; line-height: 25px; }
+.rs-caption { margin: 2px 0 0; padding: 0 12px; width: min(720px, 100%); min-height: 50px; border-left: 4px solid var(--hue); color: var(--ink); font-size: 17px; line-height: 25px; }
 .rs-at-switch { margin-inline: auto; }
 .rs-at-b { margin-left: auto; }
 
@@ -167,6 +167,7 @@
 .rs-tags b.rs-fault { border-radius: 2px; }
 .rs .rs-unpin { border-style: dashed; }
 .rs-body { padding-top: 4px; }
+.rs h3 { margin: 0 0 12px; font: inherit; font-size: 17px; font-weight: 700; color: var(--ink); }
 .rs h4 { margin: 0 0 3px; font: inherit; font-weight: 700; color: var(--ink); display: flex; flex-wrap: wrap; gap: 0 12px; justify-content: space-between; }
 .rs h4 > span { font-weight: 400; color: var(--mute); }
 .rs-empty { margin: 4px 0; color: var(--mute); }

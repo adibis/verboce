@@ -4,15 +4,17 @@
 // the reader walk through it in beats. It decides nothing about the hardware:
 // if a fact is missing here, the module should report it.
 
-import { el } from "./elements.js";
+import { el, refill } from "./elements.js";
 import { Engine } from "./engine.js";
 import { PANELS } from "./panels.js";
 import { Stage } from "./stage.js";
 import { beatsOf, missing } from "./story.js";
-import { HOSTS, isBad, STATEMENTS } from "./words.js";
+import { HOSTS, isBad, LEFT_OUT, STATEMENTS } from "./words.js";
 
 const TEMPOS = { Slow: 1.8, Normal: 1, Fast: 0.4 };
 const HOLD_MS = 800;
+// Between a block turning solid and the packet it made leaving the port.
+const STAGE_PAUSE = 250;
 // Which panel to open when a beat changes several: the rarer news first.
 const FIRST = ["CQE", "MR", "Switch", "DCQCN", "PSN", "WQE", "Memory", "Packet"];
 const names = Object.keys(PANELS);
@@ -40,24 +42,32 @@ export async function mount(root, { base, examples }) {
   // Raised whenever another picture takes over, so that an animation still
   // running for the old one knows to give up.
   let generation = 0;
+  // Only the newest run may go on, or a paused one would come back to life.
+  let runs = 0;
 
+  // A button that cannot act stays focusable, so that a reader who reaches the
+  // end by keyboard can still go back.
+  const off = (button, yes) => button.setAttribute("aria-disabled", String(yes));
+  const move = (act) => (e) => { if (e.currentTarget.getAttribute("aria-disabled") !== "true") act(); };
   const button = (text, hint, onclick, className) => el("button", { type: "button", title: hint, onclick, class: className }, text);
   const chooser = el("select", { "aria-label": "Example program", onchange: () => choose(chooser.value) },
     examples.map(([group, list]) => el("optgroup", { label: group }, list.map(([file, name]) => el("option", { value: file }, name)))));
-  const backButton = button("Back", "One step back (left arrow)", () => { stop(); go(at - 1); });
-  const stepButton = button("Step", "One step forward (right arrow)", () => { stop(); go(at + 1, true); }, "rs-strong");
-  const jumpButton = button("Jump", "On to the next fault, mark, rate change or completion", () => { stop(); go(next() + 1, true); });
-  const runButton = button("Run", "Play the steps, stopping at each new kind of fault", () => (running ? stop() : run()));
+  const backButton = button("Back", "One step back (left arrow)", move(() => { stop(); go(at - 1); }));
+  const stepButton = button("Step", "One step forward (right arrow)", move(() => { stop(); go(at + 1, true); }), "rs-strong");
+  const jumpButton = button("Jump", "On to the next fault, mark, rate change or completion", move(() => { stop(); go(next() + 1, true); }));
+  const runButton = button("Run", "Play the steps, stopping at each new kind of fault", move(() => (running ? stop() : run())));
   const marks = el("div", { class: "rs-marks", "aria-hidden": "true" });
-  const slider = el("input", { type: "range", min: 0, step: 1, "aria-label": "Step", oninput: () => { stop(); go(Number(slider.value)); } });
+  const slider = el("input", { type: "range", min: 0, step: 1, "aria-label": "Position in the run", oninput: () => { const to = Number(slider.value); stop(); go(to); } });
   const count = el("output", { class: "rs-count" });
-  const statements = el("dialog", { class: "rs-statements", "aria-label": "All statements" },
-    el("form", { method: "dialog" }, el("button", {}, "Close")),
-    el("div", {}, STATEMENTS.map(([group, list]) => el("section", {}, el("h4", {}, group), el("dl", {}, list.map(([code, text]) => [el("dt", {}, code), el("dd", {}, text)]))))));
+  const dialog = (name, groups) => el("dialog", { class: "rs-dialog", "aria-label": name },
+    el("form", { method: "dialog" }, el("button", {}, "Close")), el("h3", {}, name),
+    el("div", {}, groups.map(([group, list]) => el("section", {}, group && el("h4", {}, group), el("dl", {}, list.map(([term, text]) => [el("dt", {}, term), el("dd", {}, text)]))))));
+  const statements = dialog("All statements", STATEMENTS);
+  const leftOut = dialog("What this model leaves out", LEFT_OUT.map((item) => [null, [item]]));
   const more = el("details", { class: "rs-more" }, el("summary", { title: "Speed, all blocks, the language" }, "More"), el("div", {},
     el("label", {}, "Speed", el("select", { onchange: (e) => { tempo = TEMPOS[e.target.value]; } }, Object.keys(TEMPOS).map((name) => el("option", { selected: name === "Normal" }, name)))),
-    el("label", {}, "Show every block", el("input", { type: "checkbox", onchange: (e) => { everything = e.target.checked; stage.open(states, beats, everything); go(at); } })),
-    button("All statements", null, () => { more.open = false; statements.showModal(); })));
+    el("label", {}, "Show every block", el("input", { type: "checkbox", onchange: (e) => { everything = e.target.checked; stop(); stage.open(states, beats, everything); go(at); } })),
+    [statements, leftOut].map((d) => button(d.getAttribute("aria-label"), null, () => { more.open = false; d.showModal(); }))));
 
   const caption = el("p", { class: "rs-caption", "aria-live": "polite" });
   const stage = new Stage({
@@ -82,11 +92,13 @@ export async function mount(root, { base, examples }) {
     el("div", { class: "rs-drawing" }, el("div", { class: "rs-places", role: "group", "aria-label": "Place" }, places.map(([, b]) => b)), stage.root),
     el("div", { class: "rs-program" }, el("div", { class: "rs-code" }, gutter, el("div", { class: "rs-text" }, marker, editor)), problem),
     el("div", { class: "rs-state" }, el("div", { class: "rs-tabs" }, el("span", { role: "group", "aria-label": "State" }, tabs), el("span", {}, unpinButton, hostChoice)), body),
-    statements);
+    statements, leftOut);
   editor.addEventListener("scroll", placeMarker);
   narrow.addEventListener("change", look);
-  root.addEventListener("keydown", (e) => {
-    if (e.target === editor || e.target.tagName === "SELECT" || e.altKey || e.ctrlKey || e.metaKey) return;
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && more.open) { more.open = false; more.firstChild.focus(); }
+    if (e.target !== document.body && !root.contains(e.target)) return;
+    if (document.querySelector("dialog[open]") || e.target === editor || e.target.tagName === "SELECT" || e.altKey || e.ctrlKey || e.metaKey) return;
     if (e.key === "ArrowRight") { e.preventDefault(); stepButton.click(); }
     if (e.key === "ArrowLeft") { e.preventDefault(); backButton.click(); }
   });
@@ -135,6 +147,16 @@ export async function mount(root, { base, examples }) {
     return found < 0 ? beats.length - 1 : found;
   }
 
+  /** Undoes the loss that the current beat tells of. */
+  function restore() {
+    stop();
+    losses = losses.slice(0, states[beats[at - 1].to].losses - 1);
+    const to = at - 1;
+    record();
+    at = -1;
+    go(to);
+  }
+
   function lose(flight) {
     stop();
     const state = states[beats[at - 1]?.to ?? 0];
@@ -164,9 +186,12 @@ export async function mount(root, { base, examples }) {
     renderControls();
     renderProgram(after);
     look();
+    const played = play && beat && !reduced.matches;
+    // The news waits until the drawing has told it.
+    if (played) renderState({ quiet: true });
     const left = beat?.notes.find((n) => ["packet_sent", "packet_resent"].includes(n.kind))?.flight ?? beat?.notes.find((n) => ["pause_sent", "unpause_sent"].includes(n.kind))?.flight;
     const leaving = after.wire.some((f) => f.id === left && f.hop !== "in_switch") ? left : null;
-    if (play && !reduced.matches) {
+    if (played) {
       const ticks = after.now - before.now;
       if (ticks > 0 && before.wire.length > 0) {
         stage.draw(at, { resting: true, still: true });
@@ -176,12 +201,14 @@ export async function mount(root, { base, examples }) {
       }
       const length = stage.draw(at, { tempo });
       stage.drawWire(after.wire, after.now, leaving, leaving);
-      renderState(true);
       await pause(length);
+      if (mine !== generation) return false;
+      renderState({ pulse: true });
+      await pause(STAGE_PAUSE * tempo);
       if (mine !== generation) return false;
     } else {
       stage.draw(at, { still: true });
-      renderState(false);
+      renderState();
     }
     stage.drawWire(after.wire, after.now, leaving);
     return true;
@@ -208,23 +235,26 @@ export async function mount(root, { base, examples }) {
   }
 
   async function run() {
+    const mine = ++runs;
     running = true;
     renderControls();
     while (running && at < beats.length) {
-      if (!await go(at + 1, true)) break;
+      const shown = await go(at + 1, true);
+      if (mine !== runs) return;
+      if (!shown) break;
       const fault = beats[at - 1].notes.find((n) => isBad(n))?.kind;
       if (fault && !faultsSeen.has(fault)) {
         faultsSeen.add(fault);
         break;
       }
-      const mine = generation;
       await pause(HOLD_MS * tempo);
-      if (mine !== generation) return;
+      if (mine !== runs) return;
     }
     stop();
   }
 
   function stop() {
+    runs += 1;
     running = false;
     renderControls();
   }
@@ -232,8 +262,8 @@ export async function mount(root, { base, examples }) {
   /** Opens the panel a beat changed, unless the open one is among them. */
   function follow(beat) {
     const found = FIRST.filter((name) => beat.changes[name]);
-    const fault = found.find((name) => Object.values(beat.changes[name]).includes("fault") && name !== "Packet");
-    if (fault) panel = fault;
+    const fault = found.find((name) => Object.values(beat.changes[name]).includes("fault") && (name !== "Packet" || beat.byHand));
+    if (beat.lead ?? fault) panel = beat.lead ?? fault;
     else if (!beat.changes[panel]) panel = found[0] ?? panel;
     const where = beat.changes[panel];
     if (where) host = Number(Object.keys(where)[0]);
@@ -244,13 +274,13 @@ export async function mount(root, { base, examples }) {
     if (h !== undefined && h !== null) host = h;
     pinned = true;
     page = undefined;
-    renderState(false);
+    renderState();
   }
 
   function unpin() {
     pinned = false;
     if (beats[at - 1]) follow(beats[at - 1]);
-    renderState(false);
+    renderState();
   }
 
   function look() {
@@ -259,10 +289,11 @@ export async function mount(root, { base, examples }) {
   }
 
   function renderControls() {
-    stepButton.disabled = jumpButton.disabled = at === beats.length;
-    runButton.disabled = at === beats.length && !running;
+    off(stepButton, at === beats.length);
+    off(jumpButton, at === beats.length);
+    off(runButton, at === beats.length && !running);
     runButton.textContent = running ? "Pause" : "Run";
-    backButton.disabled = at === 0;
+    off(backButton, at === 0);
     slider.value = at;
     slider.setAttribute("aria-valuetext", at === 0 ? "start" : `${at} of ${beats.length}`);
     count.textContent = `${at} of ${beats.length}`;
@@ -275,7 +306,7 @@ export async function mount(root, { base, examples }) {
     const broken = last && ["invalid", "stuck", "stopped"].includes(after.status);
     caption.className = `rs-caption rs-at-${beat ? (beat.place === "switch" ? "switch" : HOSTS[beat.place]) : "a"}${beat?.bad || beat?.byHand || broken ? " rs-fault" : ""}`;
     const end = broken ? ` Line ${after.line}: ${after.message}.` : last && after.status === "running" ? " The run is longer than this page follows." : "";
-    caption.textContent = ((beat?.text ?? (broken ? "" : "Press Step to begin. Each step is one thing that one place does.")) + end).trim();
+    caption.textContent = ((beat?.text ?? (broken ? "" : beats.length === 0 ? "Write a program below, or choose an example." : "Press Step to begin. Each step is one thing that one place does.")) + end).trim();
   }
 
   function renderProgram(state) {
@@ -298,10 +329,12 @@ export async function mount(root, { base, examples }) {
     gutter.style.transform = `translateY(${-editor.scrollTop}px)`;
   }
 
-  function renderState(pulse) {
-    const beat = beats[at - 1];
+  /** "quiet" shows the state a beat starts from, before any of its news. */
+  function renderState({ pulse = false, quiet = false } = {}) {
+    const beat = quiet ? undefined : beats[at - 1];
     const found = beat?.changes ?? {};
-    const after = states[beat?.to ?? 0];
+    const start = quiet ? beats[at - 1].from : 0;
+    const after = states[beat?.to ?? start];
     names.forEach((name, i) => {
       const where = Object.entries(found[name] ?? {});
       const fault = where.some(([, how]) => how === "fault");
@@ -323,12 +356,12 @@ export async function mount(root, { base, examples }) {
     const sent = beat?.notes.find((n) => ["packet_sent", "packet_resent", "pause_sent", "unpause_sent"].includes(n.kind))?.flight;
     // What a list may fill below the PSN strip, at 21 pixels a row.
     const room = narrow.matches ? 0 : body.parentElement.clientHeight - 136;
-    body.replaceChildren(...PANELS[panel].draw({
-      engine, states, before: states[beat?.from ?? 0], after, beat, h: host, upTo: beat?.to ?? 0,
+    refill(body, ...PANELS[panel].draw({
+      engine, states, before: states[beat?.from ?? start], after, beat, h: host, upTo: beat?.to ?? start, narrow: narrow.matches,
       from: panel === "DCQCN" ? notified : from,
       to: tanks.length === 1 ? tanks[0] : Number(Object.keys(found.Switch ?? {})[0] ?? 1 - from),
-      lost: missing(beats, at, states), rows: Math.max(4, Math.floor(room / 21)), packetId: chosen ?? sent ?? null, onLose: lose,
-      view: { page, turn: (n) => { page = n; renderState(false); }, header, choose: (name) => { header = name; renderState(false); } },
+      lost: missing(beats, quiet ? at - 1 : at, states), rows: Math.max(4, Math.floor(room / 21)), packetId: beat?.byHand ? beat.notes[0].flight : chosen ?? sent ?? null, onLose: lose, onRestore: restore,
+      view: { page, turn: (n) => { page = n; renderState(); }, header, choose: (name) => { header = name; renderState(); } },
     }).flat(2).filter(Boolean));
   }
 
