@@ -1,0 +1,301 @@
+// SPDX-License-Identifier: MIT
+
+// Turns the events of a run into beats, the steps a reader takes: one place
+// acts on one packet, with its direct consequence. Each beat knows what to
+// say, which blocks it walks through, and whose state it changes.
+
+import { HOSTS, hex, isBad, isReadData, noteText, OPCODES, percent, plural, STATUSES, SYNDROMES, VIOLATIONS } from "./words.js";
+
+// These only carry a packet along. They play as movement in the next beat.
+const CARRIED = new Set(["packet_queued", "packet_forwarded", "other_forwarded"]);
+const REPLIES = new Set(["acknowledge", "congestion_notification"]);
+const IN_SWITCH = new Set(["packet_marked", "packet_dropped", "pause_sent", "unpause_sent", "other_queued", "other_dropped"]);
+const isSend = (n) => n.kind === "packet_sent" || n.kind === "packet_resent";
+
+/** Groups recorded states. A beat runs from one state's index to another's. */
+export function beatsOf(states, source) {
+  const lines = source.split("\n");
+  const beats = [];
+  let from = null;
+  // Only the first mark of an episode stops the story.
+  let marking = false;
+  for (let i = 1; i < states.length; i++) {
+    const state = states[i];
+    const notes = state.notes;
+    const last = beats.at(-1);
+    if (state.byHand) {
+      beats.push({ from: i - 1, to: i, notes, byHand: true });
+      continue;
+    }
+    if (state.ports.every((port) => port.bytes < state.config.marking.low)) marking = false;
+    const carries = notes.length > 0 && notes.every((n) => CARRIED.has(n.kind) || n.kind === "wait_over" || (n.kind === "packet_marked" && marking));
+    if (notes.some((n) => n.kind === "packet_marked")) marking = true;
+    if (notes.length === 0) {
+      const statement = lines[states[i - 1].line - 1].split("#")[0].trim();
+      if (last?.setup && from === null) {
+        last.to = i;
+        last.setup.push(statement);
+      } else {
+        beats.push({ from: from ?? i - 1, to: i, notes, setup: [statement] });
+        from = null;
+      }
+      continue;
+    }
+    // An answer sent at once belongs to the packet that asked for it.
+    const answers = from === null && last && !last.setup && !last.byHand && state.now === states[last.to].now && REPLIES.has(notes[0].opcode) && isSend(notes[0])
+      && last.notes.some((n) => n.kind === "packet_arrived" && n.host === notes[0].host);
+    if (answers) {
+      last.to = i;
+      last.notes = [...last.notes, ...notes];
+      continue;
+    }
+    from ??= i - 1;
+    if (carries && i < states.length - 1) continue;
+    // Keep what was carried with a timeout's back-off, so that it can be told.
+    beats.push({ from, to: i, notes, waited: states.slice(from + 1, i).some((s) => s.notes.some((n) => n.kind === "wait_over")) });
+    from = null;
+  }
+  for (const beat of beats) {
+    beat.bad = beat.notes.some(isBad);
+    beat.place = beat.notes.length === 0 ? 0 : beat.notes.some((n) => IN_SWITCH.has(n.kind)) ? "switch" : beat.notes[0].host;
+    beat.key = beat.bad || beat.byHand || beat.notes.some((n) => ["packet_marked", "rate_raised", "unpause_sent", "completion_written"].includes(n.kind));
+    beat.text = tell(beat, states[beat.from], states[beat.to]);
+    beat.walk = walk(beat, states[beat.to]);
+    beat.changes = changes(beat, states[beat.from], states[beat.to]);
+  }
+  return beats;
+}
+
+const DOES = { reg: "registers memory", fill: "fills a buffer", dereg: "withdraws a registration", drop: "arranges a fault", dup: "arranges a fault", delay: "arranges a fault", wait: "waits" };
+const list = (items) => (items.length > 1 ? `${items.slice(0, -1).join(", ")} and ${items.at(-1)}` : items[0]);
+
+function tell(beat, before, after) {
+  const { notes } = beat;
+  const of = (kind) => notes.find((n) => n.kind === kind);
+  if (beat.setup) return `The program ${list([...new Set(beat.setup.map((s) => DOES[s.split(/\s/)[0]] ?? "changes a setting"))])}.`;
+  const name = (h) => `host ${HOSTS[h]}`;
+  const h = notes[0].host;
+  const me = `Host ${HOSTS[h]}`;
+  const peer = name(1 - h);
+  const qp = after.hosts[h].qp;
+  const sent = notes.find(isSend);
+  const arrived = of("packet_arrived");
+  const done = of("completion_written");
+  const back = of("went_back");
+  const failed = of("pair_failed");
+  const retries = `Retries left: ${qp.retries_left} of ${after.config.retries}.`;
+  const flushed = notes.filter((n) => n.kind === "completion_written" && n.status === "flushed").length;
+  const ending = failed ? `The QP goes to its error state${done ? `, WQE ${done.value} fails` : ""}${flushed ? ` and ${plural(flushed, "later WQE")} ${flushed === 1 ? "is" : "are"} flushed` : ""}.` : "";
+
+  if (beat.byHand) return `You lose ${of("packet_lost").opcode === "congestion_notification" ? "a CNP" : `PSN ${of("packet_lost").value}`} from ${name(h)}. Neither host knows yet.`;
+  if (of("work_posted")) return `${me}'s software posts WQE ${notes[0].value} and rings the doorbell. None of it has left the host yet.`;
+  if (of("receive_posted")) return `${me}'s software posts receive WQE ${notes[0].value}: a place for one SEND to land.`;
+  if (of("completion_polled")) return `${me}'s software takes the CQE of WQE ${notes[0].value} from the queue: ${STATUSES[notes[0].status]}.`;
+  if (of("other_dropped")) return `Other hosts send to ${name(h)} at once, more than the switch can hold. It drops ${notes.filter((n) => n.kind === "other_dropped").length} of their packets.`;
+  if (of("other_queued")) return `Other hosts send ${plural(notes.length, "packet")} to ${name(h)} at once. They fill the queue that ${peer}'s packets also need.`;
+  if (of("packet_dropped")) return `The switch has no room left for PSN ${of("packet_dropped").value} and drops it. Nothing tells ${name(h)}.`;
+  if (of("pause_sent")) return `The switch now holds ${(of("pause_sent").bytes / 1024).toFixed(1)} KB from ${name(h)}, past XOFF. It sends ${name(h)} a PFC pause.`;
+  if (of("unpause_sent")) return `${(of("unpause_sent").bytes / 1024).toFixed(1)} KB from ${name(h)} are left, below XON. The switch tells ${name(h)} to go on.`;
+  if (of("packet_marked")) return `The queue to ${peer} is past Kmin. The switch marks PSN ${of("packet_marked").value} CE, and the mark travels on to ${peer}.`;
+  if (of("pause_arrived")) return `The PFC pause reaches ${name(h)}. Its port stops sending data. What is already on the cable still arrives.`;
+  if (of("unpause_arrived")) return `${me} may send data again.`;
+  if (of("rate_cut")) {
+    const [was, is] = [before, after].map((s) => percent(s.hosts[h].limiter.rate));
+    return `A CNP tells ${name(h)} that its packets met congestion. DCQCN ${was === is ? `holds its rate at the floor, ${is}` : `cuts its rate from ${was} to ${is}`}.`;
+  }
+  if (of("rate_raised")) {
+    const [was, is] = [before, after].map((s) => percent(s.hosts[h].limiter.rate));
+    return `No CNP has come for a while. ${me}'s rate takes a step back up${was === is ? `, but is still ${is}` : `, from ${was} to ${is}`}.`;
+  }
+  if (of("timer_expired")) return `${me} has heard nothing about PSN ${of("timer_expired").value}, and its retry timer expires. ${failed ? `No retry is left. ${ending}` : `It goes back to that PSN. ${retries}`}`;
+  if (of("packet_lost")) return `${me} ${sent.kind === "packet_resent" ? "resends" : "sends"} ${sent.opcode === "acknowledge" ? SYNDROMES[sent.syndrome][1].split(",")[0] + " " : "PSN "}${sent.value}, and the cable loses it. Neither host knows yet.`;
+
+  if (arrived) {
+    const psn = arrived.value;
+    const marked = of("congestion_seen") ? ` It carries a CE mark${sent?.opcode === "congestion_notification" ? `, so ${name(h)} sends a CNP` : ""}.` : "";
+    if (of("packet_ignored")) return `PSN ${psn} arrives, but ${name(h)}'s QP is in its error state. It ignores the packet.`;
+    if (of("gap_seen")) return sent && arrived !== sent && sent.opcode === "acknowledge" ? `${me} expected PSN ${qp.expected_psn} but got ${psn}. It drops the packet and answers with one NAK.` : `${me} drops PSN ${psn} too. It still waits for ${qp.expected_psn} and has already said so.`;
+    if (of("receive_missing")) return `PSN ${psn} is a SEND, and ${name(h)} has no receive posted for it. An RNR NAK asks ${peer} to try later.`;
+    if (of("duplicate_seen")) return arrived.opcode === "read_request" ? `${me} has answered PSN ${psn} before. A READ can be repeated, so it answers again.` : `${me} already has PSN ${psn}. It writes nothing and repeats its ACK.`;
+    if (of("key_refused")) return `${me} refuses key ${hex(of("key_refused").value)}: ${VIOLATIONS[of("key_refused").violation]}. ${sent ? "It answers with a NAK. " : ""}${ending}`;
+    if (arrived.opcode === "acknowledge" && arrived.syndrome !== "ack") {
+      const naked = SYNDROMES[arrived.syndrome][1];
+      if (failed) return `${naked}: ${arrived.syndrome === "receiver_not_ready" || arrived.syndrome === "sequence_error" ? "no retry is left" : "a retry cannot cure this"}. ${ending}`;
+      if (arrived.syndrome === "receiver_not_ready") return `${peer[0].toUpperCase() + peer.slice(1)} had no receive posted. ${me} backs off until tick ${qp.wait_until}, then resends from PSN ${back?.value ?? psn}.`;
+      return `The NAK tells ${name(h)} that everything before PSN ${back?.value ?? psn} arrived. It will resend from there.`;
+    }
+    if (isReadData(arrived.opcode) && back) return `READ data with PSN ${psn} arrives, but ${back.value} is missing. ${me} will ask again from there.`;
+    if (arrived.opcode === "acknowledge") {
+      const freed = notes.filter((n) => n.kind === "acknowledged").length;
+      const frees = freed > 0 ? `frees ${plural(freed, "replay entry").replace("entrys", "entries")}` : "frees nothing";
+      return `The ACK for PSN ${psn} ${frees}.${of("completion_lost") ? ` The completion queue is full, so the CQE of WQE ${of("completion_lost").value} is lost. ${ending}` : failed ? ` ${ending}` : done ? ` WQE ${done.value} is complete, so ${name(h)} writes its CQE.` : ""}`;
+    }
+    if (arrived.opcode === "read_request") return `The READ request arrives. ${me} checks the key, and its NIC starts answering without any software.`;
+    if (of("completion_lost")) return `${me} finishes a message, but its completion queue is full and the CQE is lost. ${ending}`;
+    if (failed) return `${me} cannot carry out PSN ${psn}. ${sent?.syndrome ? `It answers with a ${SYNDROMES[sent.syndrome][1]}. ` : ""}${ending}`;
+    const wrote = of("payload_written");
+    const ends = isReadData(arrived.opcode) ? (done ? ` WQE ${done.value} is complete.` : "") : `${done ? ` It completes receive WQE ${done.value}.` : ""}${sent?.opcode === "acknowledge" ? " It sends an ACK." : ""}`;
+    return `${me} gets PSN ${psn}, the one it expected${of("receive_taken") ? `, and takes receive WQE ${of("receive_taken").value}` : ""}.${wrote ? ` It writes ${wrote.bytes.toLocaleString("en")} bytes.` : ""}${marked}${ends}`;
+  }
+
+  if (of("key_refused")) return `${me} refuses its own lkey ${hex(of("key_refused").value)}: ${VIOLATIONS[of("key_refused").violation]}. ${ending}`;
+  if (failed || done) return ending || `WQE ${done.value} is complete, so ${name(h)} writes its CQE.`;
+  if (sent) {
+    const again = sent.kind === "packet_resent";
+    const start = beat.waited ? "The back-off is over. " : "";
+    if (sent.opcode === "congestion_notification") return `${me} owes a CNP for the CE marks it has seen, and may now send the next one.`;
+    if (sent.opcode === "acknowledge") return `${me} answers: ${SYNDROMES[sent.syndrome][1]}, PSN ${sent.value}.`;
+    if (sent.opcode === "read_request") return again ? `${start}${me} asks again, only for the data from PSN ${sent.value} on.` : `${me} sends one READ request. It carries no data, only the address, the rkey and the length.`;
+    if (isReadData(sent.opcode)) return `${me}'s NIC reads ${sent.bytes.toLocaleString("en")} bytes and answers with PSN ${sent.value}.`;
+    const what = `PSN ${sent.value} with ${sent.bytes.toLocaleString("en")} bytes`;
+    return again ? `${start}${me} resends ${what} from the same place in memory.` : `${me} sends ${what}. A replay entry stays until it is acknowledged.`;
+  }
+  return notes.slice(0, 2).map(noteText).join(" ");
+}
+
+/** The blocks a beat passes through, in causal order. Each stage is a run of
+    connected blocks, and "peak" is the one block to look at. */
+function walk(beat, after) {
+  const { notes } = beat;
+  const stages = [];
+  if (notes.length === 0 || beat.byHand || beat.place === "switch") return { host: 0, stages, peak: null, faults: new Set() };
+  const has = (kind) => notes.some((n) => n.kind === kind);
+  const h = notes[0].host;
+  const sent = notes.find(isSend);
+  const arrived = notes.find((n) => n.kind === "packet_arrived");
+  const faults = new Set();
+  let peak = null;
+  if (has("work_posted")) stages.push(["sq"]);
+  if (has("receive_posted")) stages.push(["rq"]);
+  if (arrived) {
+    const opcode = arrived.opcode;
+    if (opcode === "congestion_notification") stages.push(["parse", "limiter"]);
+    else if (opcode === "acknowledge" || isReadData(opcode)) stages.push(["parse", "replay"]);
+    else stages.push(["parse", "psn"]);
+    if (opcode === "congestion_notification") peak = "limiter";
+    else if (opcode === "acknowledge" || has("went_back")) peak = "replay";
+    else if (has("duplicate_seen") || has("gap_seen") || has("packet_ignored")) peak = "psn";
+    if (has("receive_taken") || has("receive_missing")) stages.push(["rq"]);
+    const keyed = has("key_accepted") || has("key_refused");
+    const writes = has("payload_written") ? ["dma", "memory"] : [];
+    if (keyed) stages.push(["psn", "keys", ...writes]);
+    else if (writes.length > 0) stages.push(["replay", ...writes]);
+    if (writes.length > 0) peak = "memory";
+    else if (keyed) peak = "keys";
+  }
+  if (has("timer_expired")) stages.push([(peak = "replay")]);
+  if (!arrived && sent) {
+    const limited = after.hosts[h].limiter.phase !== "unlimited" && !REPLIES.has(sent.opcode);
+    if (has("work_fetched")) stages.push(limited ? ["sq", "fetch", "limiter"] : ["sq", "fetch"]);
+    else if (limited) stages.push(["limiter"]);
+    if (sent.opcode === "congestion_notification") stages.push(["cnp", "build"]);
+    else if (sent.opcode === "acknowledge") stages.push(["respond", "build"]);
+    else {
+      const data = has("payload_read") ? ["memory", "dma"] : [];
+      const own = isReadData(sent.opcode) ? [] : ["replay"];
+      if (own.length === 0) stages.push(["respond"]);
+      stages.push([...data, "build", ...own]);
+    }
+    peak = "build";
+  }
+  if (!arrived && has("key_refused")) stages.push(["fetch", "keys"]);
+  if (has("rate_raised")) stages.push([(peak = "limiter")]);
+  if (has("pause_arrived") || has("unpause_arrived")) stages.push([(peak = "build")]);
+  if (has("pair_failed")) stages.push(["context"]);
+  if (has("completion_written") || has("completion_lost")) {
+    stages.push([arrived && !["acknowledge", "congestion_notification"].includes(arrived.opcode) && !isReadData(arrived.opcode) ? "psn" : "replay", "cqe", "cq"]);
+    peak = "cq";
+  }
+  if (arrived && sent) stages.push(sent.opcode === "congestion_notification" ? ["parse", "cnp", "build"] : ["psn", "respond", "build"]);
+  if (has("completion_polled")) stages.push([(peak = "cq")]);
+
+  const broken = { gap_seen: "psn", packet_ignored: "psn", key_refused: "keys", receive_missing: "rq", timer_expired: "replay", pair_failed: "context", completion_lost: "cq", pause_arrived: "build", rate_cut: "limiter" };
+  for (const n of notes) if (broken[n.kind] && n.kind !== "packet_ignored") faults.add(broken[n.kind]);
+  const firstFault = notes.map((n) => broken[n.kind]).find((id) => faults.has(id));
+  if (notes.some((n) => n.kind === "completion_written" && n.status !== "success")) faults.add("cq");
+  return { host: h, stages, peak: firstFault ?? peak ?? stages.at(-1)?.at(-1) ?? null, faults };
+}
+
+// What counts as a change of each structure. Totals and running counters are
+// left out: they move on every beat and say nothing about the structure.
+const SIGNATURES = {
+  WQE: (host) => [host.sends.map((w) => [w.id, w.packets_built > 0]), host.receives.map((w) => w.id)],
+  CQE: (host) => [host.completions.map((c) => c.index), host.completions_lost],
+  MR: (host) => host.regions,
+  PSN: ({ qp, replay }) => [replay.map((e) => [e.psn, e.waiting_to_resend]), qp.expected_psn, qp.complained, qp.retries_left, qp.receiver_retries_left, qp.wait_until !== null, qp.state],
+  DCQCN: ({ limiter, qp, counters }) => [limiter.rate, limiter.phase, limiter.cuts, qp.notify, counters.notifications_sent],
+};
+const FAULTS = {
+  key_refused: "MR", gap_seen: "PSN", timer_expired: "PSN", pair_failed: "PSN", receive_missing: "WQE", completion_lost: "CQE", rate_cut: "DCQCN",
+  pause_sent: "Switch", packet_dropped: "Switch", other_dropped: "Switch", pause_arrived: "Switch", packet_lost: "Packet",
+};
+
+/** For each structure, how it changed at each host: "changed" or "fault". */
+function changes(beat, before, after) {
+  const found = {};
+  const mark = (name, place, how) => { (found[name] ??= {})[place] = how; };
+  for (const [name, signature] of Object.entries(SIGNATURES))
+    for (const h of [0, 1]) if (JSON.stringify(signature(before.hosts[h])) !== JSON.stringify(signature(after.hosts[h]))) mark(name, h, "changed");
+  const { marking } = after.config;
+  const level = (port) => (port.bytes < marking.low ? 0 : port.bytes <= marking.high ? 1 : 2);
+  const queue = (port) => JSON.stringify([port.marked > 0, port.dropped, port.pausing, marking.enabled && level(port)]);
+  // A queue is named for the host it leads to.
+  for (const h of [0, 1]) if (queue(before.ports[h]) !== queue(after.ports[h])) mark("Switch", h, "changed");
+  for (const n of beat.notes) {
+    if (n.kind === "payload_written") mark("Memory", n.host, "changed");
+    if (n.kind === "completion_written" && n.status !== "success") mark("CQE", n.host, "fault");
+    if (FAULTS[n.kind]) mark(FAULTS[n.kind], FAULTS[n.kind] === "Switch" && n.kind !== "other_dropped" ? 1 - n.host : n.host, "fault");
+  }
+  return found;
+}
+
+/** What each block shows when a beat touches it: text around one number, so
+    that the number can be shown going from one value to the next. */
+export const BLOCK_VALUES = {
+  sq: (s, h) => ["", s.hosts[h].sends.length, "posted"],
+  rq: (s, h) => ["", s.hosts[h].receives.length, "posted"],
+  cq: (s, h) => ["", s.hosts[h].completions.length, "waiting"],
+  memory: (s, h, find) => ["", "", find("payload_written", "payload_read") ? `at ${hex(find("payload_written", "payload_read").value)}` : ""],
+  fetch: (s, h, find) => ["", "", find("work_fetched") ? `WQE ${find("work_fetched").value}` : ""],
+  limiter: (s, h) => ["", percent(s.hosts[h].limiter.rate), ""],
+  build: (s, h, find) => {
+    if (find("pause_arrived")) return ["", "", "paused"];
+    if (find("unpause_arrived")) return ["", "", "may send"];
+    const p = find("packet_sent", "packet_resent");
+    if (p.opcode === "congestion_notification") return ["", "", "CNP"];
+    return ["", "", p.opcode === "acknowledge" ? `${SYNDROMES[p.syndrome][1].split(",")[0]} ${p.value}` : `PSN ${p.value}`];
+  },
+  keys: (s, h, find) => ["", "", find("key_refused") ? "refused" : "key valid"],
+  dma: (s, h, find) => ["", "", `${find("payload_written", "payload_read").bytes} B`],
+  replay: (s, h) => ["", s.hosts[h].replay.length, "held"],
+  psn: (s, h) => ["expects", s.hosts[h].qp.expected_psn, ""],
+  parse: (s, h, find) => ["", "", find("packet_arrived").opcode === "congestion_notification" ? "CNP" : `PSN ${find("packet_arrived").value}`],
+  cqe: (s, h, find) => ["", "", find("completion_written", "completion_lost") ? `WQE ${find("completion_written", "completion_lost").value}` : ""],
+  context: (s, h) => ["", "", s.hosts[h].qp.state === "failed" ? "ERROR" : "RTS"],
+  respond: (s, h, find) => {
+    const p = find("packet_sent");
+    return ["", "", p.opcode === "acknowledge" ? SYNDROMES[p.syndrome][1].split(",")[0] : OPCODES[p.opcode][1].replace(" Response", "")];
+  },
+  cnp: (s, h) => ["", s.hosts[h].counters.notifications_sent, "sent"],
+};
+
+/** Packets lost on a cable that no later packet has yet made good. */
+export function missing(beats, count, states) {
+  const lost = new Map();
+  for (const beat of beats.slice(0, count)) {
+    for (const n of beat.notes) {
+      const kind = REPLIES.has(n.opcode) ? n.opcode : "data";
+      if (n.kind === "packet_lost") {
+        const flight = states[beat.from].wire.find((f) => f.id === n.flight);
+        lost.set(`${n.host} ${kind} ${n.value}`, { from: n.host, kind, psn: n.value, hop: flight?.hop ?? "to_switch" });
+      }
+      if (n.kind !== "packet_arrived") continue;
+      for (const [key, was] of lost) {
+        if (was.from === n.host || was.kind !== kind) continue;
+        // A later acknowledgement covers an earlier one, and any CNP another.
+        if (kind === "data" ? was.psn === n.value : kind === "congestion_notification" || n.value >= was.psn) lost.delete(key);
+      }
+    }
+  }
+  return [...lost.values()];
+}

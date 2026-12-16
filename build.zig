@@ -65,5 +65,9 @@ pub fn build(b: *std.Build) void {
 
     const smoke = b.addSystemCommand(&.{ "node", "tests/wasm_smoke.mjs" });
     smoke.step.dependOn(b.getInstallStep());
-    b.step("smoke", "Drive the built WASM module from Node").dependOn(&smoke.step);
+    const story = b.addSystemCommand(&.{ "node", "tests/story_test.mjs" });
+    story.step.dependOn(b.getInstallStep());
+    const drive = b.step("smoke", "Drive the built WASM module from Node, alone and through the page's code");
+    drive.dependOn(&smoke.step);
+    drive.dependOn(&story.step);
 }

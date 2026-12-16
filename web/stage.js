@@ -1,298 +1,240 @@
 // SPDX-License-Identifier: MIT
 
-// The drawing: two hosts, each with the blocks of its NIC, and the switch
-// between them. Blocks keep the names and colours of the book's own diagram.
+// The drawing: two hosts with the blocks of their NICs, and the switch. At
+// rest it is quiet. A beat lights only what it touches, in causal order, and
+// leaves one block solid.
 
 import { el, pressable, svg } from "./elements.js";
-import { HOSTS, hex, isBad, kilobytes, noteBlocks, packetClass, packetName, percent, PHASES, size, WAITING } from "./words.js";
+import { BLOCK_VALUES, missing } from "./story.js";
+import { HOSTS, isBad, kilobytes, packetName } from "./words.js";
 
-const WIDTH = 1480;
-const HEIGHT = 484;
-const HOST = { x: 10, w: 480 };
-const ROWS = [156, 234, 312, 390];
-const COLUMNS = [34, 185, 336];
-const BOX = { w: 134, h: 62 };
-const at = (column, row) => ({ x: COLUMNS[column], y: ROWS[row], ...BOX });
-
-// Host a. Host b is the mirror image, so that both face the switch.
-const BLOCKS = {
-  cq: { name: "Completion Q", role: "host", x: 34, y: 34, w: 102, h: 82, panel: "CQE" },
-  sq: { name: "Send Q", role: "host", x: 146, y: 34, w: 102, h: 82, panel: "WQE" },
-  memory: { name: "Memory", role: "host", x: 258, y: 34, w: 102, h: 82, panel: "Memory" },
-  rq: { name: "Receive Q", role: "host", x: 370, y: 34, w: 100, h: 82, panel: "WQE" },
-  fetch: { name: "WQE Fetch", role: "path", ...at(0, 0), panel: "WQE" },
-  limiter: { name: "Rate Limiter", role: "state", ...at(1, 0), panel: "DCQCN" },
-  build: { name: "Packet Build", role: "path", ...at(2, 0), panel: "PSN" },
-  keys: { name: "MR / Key Table", role: "state", ...at(0, 1), panel: "MR" },
-  dma: { name: "DMA Engine", role: "path", ...at(1, 1), panel: "Memory" },
-  replay: { name: "Replay / Retry", role: "state", ...at(2, 1), panel: "PSN" },
-  cqe: { name: "CQE Gen", role: "path", ...at(0, 2), panel: "CQE" },
-  psn: { name: "PSN Check", role: "path", ...at(1, 2), panel: "PSN" },
-  parse: { name: "RX Parser", role: "path", ...at(2, 2), panel: "PSN" },
-  context: { name: "QP Context", role: "state", ...at(0, 3), panel: "PSN" },
-  respond: { name: "Response Gen", role: "path", ...at(1, 3), panel: "PSN" },
-  cnp: { name: "CNP Gen", role: "path", ...at(2, 3), panel: "DCQCN" },
+const WIDTH = 1416;
+const HEIGHT = 396;
+const ROLES = { sq: "host", cq: "host", rq: "host", memory: "host", limiter: "state", keys: "state", replay: "state", context: "state" };
+const NAMES = { limiter: "DCQCN", keys: "MR", context: "PSN", replay: "PSN", cqe: "CQE", cq: "CQE", sq: "WQE", rq: "WQE", fetch: "WQE", memory: "Memory", dma: "Memory", cnp: "DCQCN" };
+// Host a, in the arrangement of the rnic.io diagrams. Host b is its mirror
+// image, so that both face the switch.
+const BLOCKS = {};
+[["cq", "Completion Q"], ["sq", "Send Q"], ["memory", "Memory"], ["rq", "Receive Q"]].forEach(([id, name], i) => { BLOCKS[id] = { name, x: 18 + i * 104, y: 22, w: 98, h: 48 }; });
+[["fetch", "WQE Fetch"], ["limiter", "Rate Limiter"], ["build", "Packet Build"], ["keys", "MR / Key Table"], ["dma", "DMA Engine"], ["replay", "Replay / Retry"],
+  ["cqe", "CQE Gen"], ["psn", "PSN Check"], ["parse", "RX Parser"], ["context", "QP Context"], ["respond", "Response Gen"], ["cnp", "CNP Gen"]]
+  .forEach(([id, name], i) => { BLOCKS[id] = { name, x: 18 + (i % 3) * 142, y: 118 + Math.floor(i / 3) * 70, w: 122, h: 54 }; });
+const ROUTES = {
+  "sq fetch": "M131 70V115", "fetch limiter": "M140 145H157", "limiter build": "M282 145H299", "fetch build": "M140 145H299", "fetch keys": "M79 172V185",
+  "memory dma": "M292 70V205H285", "dma memory": "M282 205H292V73", "dma build": "M262 188V180H336V175", "memory build": "M316 70V115",
+  "build replay": "M390 172V185", "keys dma": "M140 226H157", "replay dma": "M302 226H285", "parse replay": "M363 258V245", "parse psn": "M302 285H285",
+  "parse limiter": "M302 272H292V160H285", "psn keys": "M160 274H150V206H143", "replay cqe": "M330 242V250H79V255", "psn cqe": "M160 296H143",
+  "cqe cq": "M18 285H8V46H15", "psn respond": "M221 312V325", "respond build": "M221 382V388H432V158H427", "parse cnp": "M363 312V325", "cnp build": "M424 355H432V158H427",
 };
-// [from, to, points, dashed, both ways]
-const LINKS = [
-  ["sq", "fetch", [[157, 116], [157, 156]]],
-  ["fetch", "limiter", [[168, 187], [185, 187]]],
-  ["limiter", "build", [[319, 187], [336, 187]], true],
-  ["memory", "dma", [[327.5, 116], [327.5, 265], [319, 265]], false, true],
-  ["dma", "build", [[300, 234], [300, 226], [356, 226], [356, 218]]],
-  ["build", "replay", [[430, 218], [430, 234]]],
-  ["keys", "dma", [[168, 265], [185, 265]]],
-  ["parse", "replay", [[430, 312], [430, 296]]],
-  ["replay", "cqe", [[356, 296], [356, 304], [120, 304], [120, 312]], true],
-  ["parse", "psn", [[336, 343], [319, 343]]],
-  ["psn", "dma", [[252, 312], [252, 296]]],
-  ["psn", "cqe", [[185, 343], [168, 343]]],
-  ["cqe", "cq", [[34, 343], [22, 343], [22, 75], [34, 75]]],
-  ["psn", "respond", [[252, 374], [252, 390]]],
-  ["parse", "cnp", [[403, 374], [403, 390]]],
-  ["respond", "build", [[252, 452], [252, 463], [480, 463], [480, 204], [470, 204]]],
-  ["cnp", "build", [[470, 421], [480, 421], [480, 204], [470, 204]]],
-];
-const LANE_OUT = 175;
-const LANE_IN = 343;
-const SWITCH = { x: 640, y: 130, w: 200, h: 344 };
-const TANK = { top: 222, bottom: 356, w: 58, xs: [652, 770] };
+const CABLES = { out: 145, in: 285, near: [442, 631], far: [785, 974] };
+const SWITCH = { x: 633, y: 98, w: 150, h: 236 };
+const TANK = { top: 142, bottom: 284, w: 38, xs: [643, 735] };
+const STAGE_MS = 200;
 
-const label = (x, y, text, className, anchor = "start") => svg("text", { x, y, class: className, "text-anchor": anchor }, text);
+const text = (x, y, content, className, anchor = "start") => svg("text", { x, y, class: className, "text-anchor": anchor }, content);
+const mirror = (h, x, w = 0) => (h === 0 ? x : WIDTH - x - w);
 
 export class Stage {
   constructor({ onPacket, onBlock }) {
     this.onPacket = onPacket;
-    this.selected = null;
-    this.hosts = HOSTS.map((name, h) => this.drawHost(name, h, onBlock));
+    this.onBlock = onBlock;
+    this.chosen = null;
+    this.art = svg("g");
     this.packets = svg("g");
-    this.drawing = svg("svg", { viewBox: `0 0 ${WIDTH} ${HEIGHT}`, class: "rs-stage", role: "group", "aria-label": "Host a on the left, host b on the right and the switch between them" },
-      svg("defs", {}, ["idle", "lit"].map((kind) => svg("marker", { id: `rs-tip-${kind}`, viewBox: "0 0 8 8", refX: 7, refY: 4, markerUnits: "userSpaceOnUse", markerWidth: kind === "lit" ? 11 : 9, markerHeight: kind === "lit" ? 11 : 9, orient: "auto-start-reverse" }, svg("path", { d: "M0 0L8 4L0 8z", class: `rs-tip rs-${kind}` })))),
-      this.hosts.map((host) => host.group), this.drawSwitch(onBlock), this.drawCables(), this.packets);
-    this.root = el("div", { class: "rs-scroll", tabindex: 0, role: "region", "aria-label": "Diagram" }, this.drawing);
+    this.root = svg("svg", { class: "rs-stage", role: "group", "aria-label": "Host a on the left, host b on the right and the switch between them" },
+      svg("defs", {}, ["rest", "lit"].map((kind) => svg("marker", { id: `rs-tip-${kind}`, viewBox: "0 0 8 8", refX: 6, refY: 4, markerUnits: "userSpaceOnUse", markerWidth: 10, markerHeight: 10, orient: "auto" }, svg("path", { d: "M0 0L8 4L0 8z", class: `rs-tip-${kind}` })))),
+      this.art, this.packets);
+    this.look("all");
   }
 
-  drawHost(name, h, onBlock) {
-    const left = (x, w) => (h === 0 ? x : WIDTH - x - w);
-    const frame = (y, height, className) => svg("rect", { x: left(HOST.x, HOST.w), y, width: HOST.w, height, rx: 8, class: className });
-    const nic = frame(132, 342, "rs-frame");
-    const title = left(HOST.x, HOST.w) + 12;
-    const group = svg("g", {}, frame(8, 116, "rs-frame rs-host"), nic,
-      label(title, 25, `Host ${name}`, "rs-title"), label(title + HOST.w - 24, 25, "host memory", "rs-hint", "end"),
-      label(title, 149, `NIC ${name}`, "rs-title"));
-    const links = LINKS.map(([from, to, points, dashed, both]) => {
-      const path = svg("path", {
-        d: points.map(([x, y], i) => `${i ? "L" : "M"}${h === 0 ? x : WIDTH - x} ${y}`).join(""),
-        class: `rs-link${dashed ? " rs-dashed" : ""}`, "marker-end": "url(#rs-tip-idle)", "marker-start": both ? "url(#rs-tip-idle)" : null,
-      });
-      group.append(path);
-      return { from, to, path, both };
+  /** Shows everything, or on a small screen only one place. */
+  look(place) {
+    const views = { all: [0, WIDTH], 0: [0, 500], 1: [WIDTH - 500, 500], switch: [458, 500] };
+    this.root.setAttribute("viewBox", `${views[place][0]} 0 ${views[place][1]} ${HEIGHT}`);
+  }
+
+  /** A new run. What it never uses is left out from the start, so that
+      nothing appears halfway through. */
+  open(states, beats, everything) {
+    this.states = states;
+    this.beats = beats;
+    this.shown = [0, 1].map((h) => new Set(everything ? Object.keys(BLOCKS) : states.at(-1).hosts[h].regions.length > 0 ? ["memory", "keys"] : []));
+    for (const { walk } of beats) for (const id of walk.stages.flat()) this.shown[walk.host].add(id);
+    const { marking } = states[0].config;
+    this.tanks = [0, 1].filter((to) => {
+      const port = states.at(-1).ports[to];
+      return everything || port.dropped + port.pauses > 0 || (marking.enabled && port.peak >= marking.low);
     });
-    const blocks = {};
+  }
+
+  /** Draws beat number "count", the count of beats told so far. Returns how
+      long its stages take when they are played. */
+  draw(count, { resting = false, still = false, tempo = 1 } = {}) {
+    const beat = this.beats[count - 1];
+    const after = this.states[beat ? (resting ? beat.from : beat.to) : 0];
+    const before = this.states[beat ? beat.from : 0];
+    const walk = beat && !resting ? beat.walk : { host: 0, stages: [], peak: null, faults: new Set() };
+    const gap = STAGE_MS * tempo;
+    // When each block lights: in the order the beat first reaches it.
+    const lights = new Map();
+    for (const id of walk.stages.flat()) if (!lights.has(id)) lights.set(id, lights.size * gap);
+    const end = lights.size * gap;
+    const parts = [0, 1].map((h) => this.drawHost(h, after, before, beat, walk, lights, end));
+    parts.push(this.drawSwitch(after, resting ? null : beat), this.drawCables(after));
+
+    const arrows = [];
+    const badges = [];
+    walk.stages.forEach((stage, i) => {
+      for (let k = 1; k < stage.length; k++) {
+        const route = ROUTES[`${stage[k - 1]} ${stage[k]}`];
+        if (!route) continue;
+        arrows.push(svg("path", { d: route, pathLength: 1, class: "rs-arrow", "marker-end": "url(#rs-tip-lit)", transform: walk.host === 0 ? null : `translate(${WIDTH} 0) scale(-1 1)`, style: `--at:${Math.max(0, lights.get(stage[k]) - gap * 0.6)}ms` }));
+      }
+      if (walk.stages.length > 1) {
+        const b = BLOCKS[stage.at(-1)];
+        const same = badges.filter((badge) => badge.id === stage.at(-1)).length;
+        badges.push({ id: stage.at(-1), node: svg("g", { class: "rs-badge", transform: `translate(${mirror(walk.host, b.x, b.w) + b.w - 6 - same * 20} ${b.y + 1})`, style: `--at:${lights.get(stage.at(-1))}ms` }, svg("circle", { r: 9 }), text(0, 4, String(i + 1), null, "middle")) });
+      }
+    });
+    this.art.replaceChildren(...parts.flat(), ...arrows, ...badges.map((badge) => badge.node), ...this.drawMissing(resting ? count - 1 : count));
+    this.root.classList.toggle("rs-still", still);
+    return still ? 0 : end + (end > 0 ? gap : 0);
+  }
+
+  drawHost(h, after, before, beat, walk, lights, end) {
+    const left = h === 0 ? 0.5 : WIDTH - 439.5;
+    const parts = [
+      svg("rect", { x: left, y: 0.5, width: 439, height: 78, rx: 8, class: "rs-frame rs-dashed" }), text(left + 17, 15, `Host ${HOSTS[h]}`, "rs-title"),
+      svg("rect", { x: left, y: 88.5, width: 439, height: 306, rx: 8, class: "rs-frame" }), text(left + 17, 108, `NIC ${HOSTS[h]}`, "rs-title"),
+    ];
+    const find = (...kinds) => beat.notes.findLast((n) => kinds.includes(n.kind));
     for (const [id, b] of Object.entries(BLOCKS)) {
-      const x = left(b.x, b.w);
-      const box = svg("rect", { x, y: b.y, width: b.w, height: b.h, rx: 6, class: `rs-box rs-${b.role}` });
-      const body = svg("g", { class: "rs-body" });
-      group.append(svg("g", { class: "rs-block", ...pressable(`${b.name} of host ${name}: show its state`, () => onBlock(h, b.panel)) },
-        box, label(x + 8, b.y + 17, b.name, `rs-name rs-${b.role}`), body));
-      blocks[id] = { box, body, x, y: b.y, w: b.w };
+      if (!this.shown[h].has(id)) continue;
+      const x = mirror(h, b.x, b.w);
+      const lit = walk.host === h && lights.has(id);
+      const classes = ["rs-block", `rs-${ROLES[id] ?? "path"}`, lit && "rs-lit", lit && walk.faults.has(id) && "rs-fault", lit && walk.peak === id && "rs-peak"];
+      parts.push(svg("g", { class: classes.filter(Boolean).join(" "), style: lit ? `--at:${lights.get(id)}ms;--end:${end}ms` : null, ...pressable(`${b.name} of host ${HOSTS[h]}: show its state`, () => this.onBlock(NAMES[id] ?? "PSN", h)) },
+        svg("rect", { x, y: b.y, width: b.w, height: b.h, rx: 6, class: "rs-box" }),
+        svg("path", { d: `M${x + 3} ${b.y + 7}V${b.y + b.h - 7}`, class: "rs-edge" }),
+        text(x + 11, b.y + 20, b.name, "rs-name"),
+        lit && svg("text", { x: x + 11, y: b.y + 40, class: "rs-value" }, value(BLOCK_VALUES[id](before, h, find), BLOCK_VALUES[id](after, h, find)))));
     }
-    return { group, nic, blocks, links };
+    return parts;
   }
 
-  drawSwitch(onBlock) {
+  drawSwitch(after, beat) {
     const { x, y, w, h } = SWITCH;
-    this.switchBox = svg("rect", { x, y, width: w, height: h, rx: 8, class: "rs-frame" });
-    this.tanks = svg("g");
-    return svg("g", { class: "rs-block", ...pressable("Switch: show its queues", () => onBlock(null, "Switch")) }, this.switchBox,
-      label(x + 12, y + 19, "Switch", "rs-title"),
-      // The crossbar: what enters from one side queues towards the other.
-      svg("path", { d: `M${x} ${LANE_OUT}L${TANK.xs[1] + TANK.w / 2} ${TANK.top - 5}`, class: "rs-link", "marker-end": "url(#rs-tip-idle)" }),
-      svg("path", { d: `M${x + w} ${LANE_OUT}L${TANK.xs[0] + TANK.w / 2} ${TANK.top - 5}`, class: "rs-link", "marker-end": "url(#rs-tip-idle)" }),
-      this.tanks);
-  }
-
-  drawCables() {
-    const cable = (x1, x2, y) => svg("line", { x1, x2, y1: y, y2: y, class: "rs-cable", "marker-end": "url(#rs-tip-idle)" });
-    const end = HOST.x + HOST.w;
-    this.ports = HOSTS.map((_, h) => svg("g", { class: "rs-stopped", transform: `translate(${h === 0 ? end + 8 : WIDTH - end - 8} ${LANE_OUT})` },
-      svg("line", { y1: -17, y2: 17 }), label(h === 0 ? 8 : -8, -19, "paused", "rs-stopped-name", h === 0 ? "start" : "end")));
-    return svg("g", {},
-      cable(470, SWITCH.x - 1, LANE_OUT), cable(WIDTH - 470, SWITCH.x + SWITCH.w + 1, LANE_OUT),
-      cable(SWITCH.x, 471, LANE_IN), cable(SWITCH.x + SWITCH.w, WIDTH - 471, LANE_IN), this.ports);
-  }
-
-  render(state, engine) {
-    state.hosts.forEach((host, h) => this.renderHost(state, host, h, engine));
-    this.renderSwitch(state);
-    this.drawWire(state.wire, state.now);
-  }
-
-  renderHost(state, host, h, engine) {
-    const { blocks, nic, links } = this.hosts[h];
-    const q = host.qp;
-    const failed = q.state === "failed";
-    nic.classList.toggle("rs-failed", failed);
-    const work = host.sends.find((s) => s.packets_built < s.packets) ?? null;
-
-    this.slots(blocks.cq, host.completions.map((c) => (c.status === "success" ? "rs-good" : "rs-bad")), state.config.completions, `${host.completions.length} of ${state.config.completions}`);
-    this.slots(blocks.sq, host.sends.map((s) => (s.packets_built > 0 ? "rs-active" : "rs-used")), 16, `${host.sends.length} of 16`);
-    this.slots(blocks.rq, host.receives.map(() => "rs-used"), 16, `${host.receives.length} of 16`);
-    this.lines(blocks.fetch, [work ? `WQE ${work.id} ${work.packets_built}/${work.packets}` : "no WQE", q.waiting ? WAITING[q.waiting][1] : "sending"]);
-    this.gauge(blocks.limiter, host.limiter);
-    this.lines(blocks.build, [`next PSN ${q.send_psn}`, q.send_psn === q.next_psn ? "" : "resending"]);
-    this.lines(blocks.keys, [`${host.regions.length} in table`, `${host.regions.filter((r) => r.valid).length} valid`]);
-    const moved = state.notes.filter((n) => n.host === h && (n.kind === "payload_read" || n.kind === "payload_written")).at(-1);
-    this.lines(blocks.dma, moved ? [`${moved.kind === "payload_read" ? "read" : "wrote"} ${moved.bytes} B`, `at ${hex(moved.value)}`] : ["idle"]);
-    this.slots(blocks.replay, host.replay.map((e) => (e.waiting_to_resend ? "rs-again" : "rs-active")), state.config.replay,
-      q.timer === null ? `${q.retries_left} retries` : `${q.retries_left} left, t${q.timer}`, 16);
-    this.lines(blocks.cqe, [`${q.completions_written} written`, host.completions_lost ? `${host.completions_lost} lost` : ""]);
-    this.lines(blocks.psn, [`expects ${q.expected_psn}`, q.complained ? "NAK sent" : `MSN ${q.msn}`]);
-    const heard = state.notes.find((n) => n.host === h && n.kind === "packet_arrived");
-    this.lines(blocks.parse, [`${host.counters.packets_received} received`, heard ? (heard.opcode === "congestion_notification" ? "CNP" : `PSN ${heard.value}`) : ""]);
-    this.lines(blocks.context, [`QP ${hex(q.number, 2)}`, failed ? "ERROR" : "RTS"]);
-    const next = host.answers[0];
-    this.lines(blocks.respond, [`${host.answers.length} waiting`, !next ? "" : next.read ? `READ ${next.read.sent}/${next.read.packets}` : next.acknowledge.syndrome === "ack" ? `ACK ${next.acknowledge.psn}` : `NAK ${next.acknowledge.psn}`]);
-    this.lines(blocks.cnp, [`${host.counters.notifications_sent} sent`, q.notify ? (q.notify_after > state.now ? `due t${q.notify_after}` : "due now") : ""]);
-    this.drawMemory(blocks.memory, host, h, engine);
-    this.ports[h].classList.toggle("rs-on", q.paused);
-
-    const lit = new Map();
-    for (const note of state.notes) if (note.host === h) for (const id of noteBlocks(note)) lit.set(id, lit.get(id) || isBad(note));
-    for (const [id, block] of Object.entries(blocks)) {
-      block.box.classList.toggle("rs-lit", lit.has(id));
-      block.box.classList.toggle("rs-alarm", lit.get(id) === true);
+    const { marking, pausing, buffer, slowdown } = after.config;
+    const acts = beat?.place === "switch";
+    const bad = acts && beat.bad;
+    const inside = svg("g", { class: `rs-switch${acts ? " rs-lit" : ""}${bad ? " rs-fault" : ""}`, ...pressable("Switch: show its queues", () => this.onBlock("Switch", null)) },
+      svg("rect", { x, y, width: w, height: h, rx: 8, class: "rs-frame" }), text(x + 12, y + 19, "Switch", "rs-title"));
+    if (acts) {
+      const of = (kind) => beat.notes.find((n) => n.kind === kind);
+      const says = of("packet_dropped") ? `drops ${of("packet_dropped").value}` : of("pause_sent") ? `pauses ${HOSTS[of("pause_sent").host]}` : of("unpause_sent") ? `resumes ${HOSTS[of("unpause_sent").host]}`
+        : of("packet_marked") ? `marks ${of("packet_marked").value}` : of("other_dropped") ? "drops" : "burst";
+      inside.append(svg("rect", { x: x + 63, y: y + 5, width: 81, height: 21, rx: 5, class: "rs-pill" }), text(x + 103.5, y + 20, says, "rs-pill-text", "middle"));
     }
-    for (const { from, to, path, both } of links) {
-      const on = lit.has(from) && lit.has(to);
-      path.classList.toggle("rs-lit", on);
-      path.setAttribute("marker-end", `url(#rs-tip-${on ? "lit" : "idle"})`);
-      if (both) path.setAttribute("marker-start", `url(#rs-tip-${on ? "lit" : "idle"})`);
+    const queued = after.ports.reduce((sum, port) => sum + port.queue.length, 0);
+    if (this.tanks.length === 0) {
+      if (queued > 0) inside.append(text(x + w / 2, y + h / 2 + 12, `${queued} queued`, "rs-note", "middle"));
+      return inside;
     }
-  }
-
-  slots(block, kinds, limit, caption, columns = 8) {
-    const across = Math.min(columns, limit);
-    const cell = Math.min(14, (block.w - 14) / across);
-    const down = Math.ceil(limit / across);
-    const tall = Math.min(9, 22 / down);
-    const cells = Array.from({ length: limit }, (_, i) => svg("rect", {
-      x: block.x + 8 + (i % across) * cell, y: block.y + 24 + Math.floor(i / across) * tall, width: cell - 1.5, height: tall - 1.5, rx: 1, class: `rs-slot ${kinds[i] ?? ""}`,
-    }));
-    block.body.replaceChildren(...cells, label(block.x + 8, block.y + 24 + down * tall + 13, caption, "rs-value"));
-  }
-
-  lines(block, rows) {
-    block.body.replaceChildren(...rows.map((row, i) => label(block.x + 8, block.y + 35 + i * 16, row, "rs-value")));
-  }
-
-  gauge(block, limiter) {
-    const width = block.w - 16;
-    const mark = block.x + 8 + (limiter.target / 65536) * width;
-    const limited = limiter.phase !== "unlimited";
-    block.body.replaceChildren(
-      svg("rect", { x: block.x + 8, y: block.y + 25, width, height: 8, rx: 2, class: "rs-slot" }),
-      svg("rect", { x: block.x + 8, y: block.y + 25, width: (limiter.rate / 65536) * width, height: 8, rx: 2, class: limited ? "rs-slot rs-again" : "rs-slot rs-good" }),
-      limited && svg("line", { x1: mark, x2: mark, y1: block.y + 22, y2: block.y + 36, class: "rs-target" }),
-      label(block.x + 8, block.y + 51, limited ? `${percent(limiter.rate)} ${PHASES[limiter.phase].split(" ")[0]}` : "line rate", "rs-value"));
-  }
-
-  // Each region is a strip of samples shaded by value: a transfer shows as
-  // the same pattern growing on the other side.
-  drawMemory(block, host, h, engine) {
-    const shown = host.regions.slice(0, 3);
-    const rows = shown.map((region, row) => {
-      const bytes = engine.memory(h, region);
-      const cells = Math.min(22, region.len);
-      const y = block.y + 23 + row * 19;
-      const width = (block.w - 16) / cells;
-      return [
-        label(block.x + 8, y + 8, region.name.length > 14 ? region.name.slice(0, 13) + "…" : region.name, "rs-tiny"),
-        ...Array.from({ length: cells }, (_, i) => {
-          const start = Math.floor((i * region.len) / cells);
-          const end = Math.max(start + 1, Math.floor(((i + 1) * region.len) / cells));
-          let total = 0;
-          for (let k = start; k < end; k++) total += bytes[k];
-          const mean = total / (end - start);
-          return svg("rect", { x: block.x + 8 + i * width, y: y + 10, width: Math.max(width - 0.5, 0.5), height: 6, class: "rs-cell", style: `--rs-level:${(mean === 0 ? 0 : 0.2 + (mean / 255) * 0.8).toFixed(2)}` });
-        }),
-      ];
-    });
-    block.body.replaceChildren(...rows.flat(), host.regions.length > 3 ? label(block.x + block.w - 6, block.y + 17, `+${host.regions.length - 3}`, "rs-tiny", "end") : "");
-  }
-
-  renderSwitch(state) {
-    const { marking, pausing, buffer, slowdown } = state.config;
     const levels = [
       marking.enabled && ["Kmin", marking.low, "rs-mark"], marking.enabled && ["Kmax", marking.high, "rs-mark"],
       pausing.enabled && ["XON", pausing.go, "rs-stop"], pausing.enabled && ["XOFF", pausing.stop, "rs-stop"],
-    ].filter(Boolean).filter(([, bytes]) => bytes <= buffer);
-    // Full scale is the buffer, unless every level of interest is far below.
-    const fullest = Math.max(...state.ports.map((p) => p.peak), ...levels.map(([, bytes]) => bytes), 4096);
-    const scale = Math.min(buffer, fullest * 1.15);
-    const tall = TANK.bottom - TANK.top;
-    const height = (bytes) => TANK.bottom - Math.min(1, bytes / scale) * tall;
-    const marked = new Set(state.wire.filter((f) => f.packet.ecn === "congested").map((f) => f.id));
-    const parts = [];
-    const middle = SWITCH.x + SWITCH.w / 2;
-    state.ports.forEach((port, to) => {
-      const x = TANK.xs[to];
-      parts.push(svg("rect", { x, y: TANK.top, width: TANK.w, height: tall, rx: 4, class: "rs-tank" }));
+    ].filter(Boolean).filter(([, bytes]) => bytes <= buffer).sort((p, q) => p[1] - q[1]);
+    const peak = Math.max(...this.states.at(-1).ports.map((p) => p.peak), ...levels.map(([, bytes]) => bytes));
+    const scale = Math.min(buffer, peak * 1.1);
+    const at = (bytes) => TANK.bottom - Math.min(1, bytes / scale) * (TANK.bottom - TANK.top);
+    const marked = new Set(after.wire.filter((f) => f.packet.ecn === "congested").map((f) => f.id));
+    for (const to of this.tanks) {
+      const port = after.ports[to];
+      const tx = TANK.xs[to];
       let filled = 0;
+      inside.append(svg("rect", { x: tx, y: TANK.top, width: TANK.w, height: TANK.bottom - TANK.top, rx: 4, class: "rs-tank" }));
       for (const entry of port.queue) {
-        const bottom = height(filled);
+        const low = at(filled);
         filled += entry.bytes;
-        const top = height(filled);
-        parts.push(svg("rect", { x: x + 3, y: top, width: TANK.w - 6, height: Math.max(0.8, bottom - top - 0.8), class: `rs-queued ${entry.flight === null ? "rs-other" : marked.has(entry.flight) ? "rs-marked" : ""}` }));
+        inside.append(svg("rect", { x: tx + 3, y: at(filled), width: TANK.w - 6, height: Math.max(0.8, low - at(filled) - 0.8), class: entry.flight === null ? "rs-other" : marked.has(entry.flight) ? "rs-queued rs-ce" : "rs-queued" }));
       }
-    });
-    // Labels of levels that nearly coincide are pushed apart.
-    let lowest = Infinity;
-    for (const [name, bytes, className] of levels.sort((a, b) => a[1] - b[1])) {
-      const y = height(bytes);
-      lowest = Math.min(y + 4, lowest - 12);
-      parts.push(TANK.xs.map((x) => svg("line", { x1: x, x2: x + TANK.w, y1: y, y2: y, class: `rs-level ${className}` })), label(middle, lowest, name, `rs-level-name ${className}`, "middle"));
+      for (const [, bytes, kind] of levels) inside.append(svg("line", { x1: tx, x2: tx + TANK.w, y1: at(bytes), y2: at(bytes), class: `rs-level ${kind}` }));
+      const end = to === 0 ? [tx, "start"] : [tx + TANK.w, "end"];
+      inside.append(text(end[0], TANK.bottom + 18, kilobytes(port.bytes), "rs-note", end[1]), text(end[0], TANK.bottom + 34, `to ${HOSTS[to]}${slowdown[to] > 1 ? `, 1/${slowdown[to]} speed` : ""}`, "rs-note", end[1]));
     }
-    if (scale === buffer) parts.push(label(middle, TANK.top - 4, "full", "rs-tiny", "middle"));
-    state.ports.forEach((port, to) => {
-      const x = to === 0 ? SWITCH.x + 12 : SWITCH.x + SWITCH.w - 12;
-      const rows = [`to ${HOSTS[to]}${slowdown[to] > 1 ? `, 1/${slowdown[to]}` : ""}`, kilobytes(port.bytes), `${port.marked} marked`, `${port.pauses} paused`, `${port.dropped} dropped`];
-      rows.forEach((row, i) => parts.push(label(x, TANK.bottom + 20 + i * 18, row, i === 0 ? "rs-name" : `rs-value${(i === 4 && port.dropped) ? " rs-bad-text" : ""}`, to === 0 ? "start" : "end")));
+    // Names of levels that nearly coincide are pushed apart.
+    let floor = Infinity;
+    for (const [name, bytes, kind] of levels) {
+      floor = Math.min(at(bytes) + 4, floor - 13);
+      inside.append(text(TANK.xs[1] - 6, floor, name, `rs-level-name ${kind}`, "end"));
+    }
+    return inside;
+  }
+
+  drawCables(after) {
+    const cable = (x1, x2, y) => svg("line", { x1, x2, y1: y, y2: y, class: "rs-cable", "marker-end": "url(#rs-tip-rest)" });
+    const [[n1, n2], [f1, f2]] = [CABLES.near, CABLES.far];
+    return [
+      cable(n1, n2, CABLES.out), cable(f2, f1, CABLES.out), cable(f1, f2, CABLES.in), cable(n2, n1, CABLES.in),
+      after.hosts.map(({ qp }, h) => qp.paused && svg("g", { class: "rs-paused", transform: `translate(${h === 0 ? n1 + 4 : f2 - 4} ${CABLES.out})` }, svg("line", { y1: -20, y2: 20 }), text(h === 0 ? 8 : -8, 33, "paused by PFC", null, h === 0 ? "start" : "end"))).filter(Boolean),
+    ].flat();
+  }
+
+  /** Where packets were lost, until something makes up for them. */
+  drawMissing(count) {
+    const groups = new Map();
+    for (const lost of missing(this.beats, count, this.states)) {
+      const key = `${lost.from} ${lost.hop === "to_host" ? "to_host" : "to_switch"}`;
+      groups.set(key, [...(groups.get(key) ?? []), lost]);
+    }
+    return [...groups].map(([key, lost]) => {
+      const [from, hop] = key.split(" ");
+      const middle = hop === "to_switch" ? (CABLES.near[0] + CABLES.near[1]) / 2 : (CABLES.far[0] + CABLES.far[1]) / 2;
+      const name = ({ kind, psn }) => (kind === "congestion_notification" ? "CNP" : kind === "acknowledge" ? `ACK ${psn}` : String(psn));
+      const says = lost.length > 2 ? `${lost.length} lost` : `${lost.map(name).join(", ")} lost`;
+      const wide = says.length * 7 + 16;
+      return svg("g", { class: "rs-lost", transform: `translate(${mirror(Number(from), middle)} ${hop === "to_switch" ? CABLES.out : CABLES.in})` },
+        svg("path", { d: "M-7 -7l14 14M7 -7l-14 14" }), svg("rect", { x: -wide / 2, y: 18, width: wide, height: 25, rx: 5 }), text(0, 35, says, null, "middle"));
     });
-    this.tanks.replaceChildren(...parts.flat());
-    const notes = state.notes.filter((n) => noteBlocks(n).includes("switch"));
-    this.switchBox.classList.toggle("rs-lit", notes.length > 0);
-    this.switchBox.classList.toggle("rs-alarm", notes.some(isBad));
   }
 
-  select(flight) {
-    this.selected = flight;
-    for (const chip of this.packets.children) chip.classList.toggle("rs-chosen", Number(chip.dataset.flight) === flight);
-  }
-
-  drawWire(wire, now) {
-    const start = HOST.x + HOST.w;
-    const chips = wire.filter((f) => f.hop !== "in_switch" && (f.sent_at <= now || f.arrives_at > now)).map((f) => {
-      const done = Math.min(1, Math.max(0, (now - f.sent_at) / Math.max(1, f.arrives_at - f.sent_at)));
+  /** The packets on the cables at one moment. "focus" is the one this beat is
+      about, "hidden" one that has yet to leave. */
+  drawWire(wire, now, focus = null, hidden = null) {
+    const chips = wire.filter((f) => f.hop !== "in_switch" && f.id !== hidden && (f.sent_at <= now || f.arrives_at > now)).map((f) => {
+      // The module gives the time the last bit leaves. A packet is drawn from
+      // its first bit, or two in a row would sit on the same spot.
+      const first = f.sent_at - Math.max(1, Math.ceil(f.wire_length / 1024));
+      const done = Math.min(1, Math.max(0, (now - first) / (f.arrives_at - first)));
       const control = f.frame !== "roce";
-      // Two digits, as in the PSN panel: packets leave close together, and
-      // four would cover each other.
-      const text = control ? (f.frame === "pause" ? "XOFF" : "XON") : f.packet.opcode === "congestion_notification" ? "CNP" : String(f.packet.psn % 100).padStart(2, "0");
-      const wide = text.length * 6.6 + 9;
-      const run = SWITCH.x - start - wide - 6;
-      // Measured from the sending end of whichever cable it is on, for a
-      // frame that comes from the left; the other direction is its mirror.
-      const along = f.hop === "to_switch" ? start + 3 + wide / 2 + done * run : SWITCH.x + SWITCH.w + 3 + wide / 2 + done * run;
-      const name = control ? `PFC ${f.frame === "pause" ? "pause" : "resume"} frame` : `${packetName(f.packet)}, PSN ${f.packet.psn}`;
+      const cnp = !control && f.packet.opcode === "congestion_notification";
+      const ack = !control && f.packet.opcode === "acknowledge";
+      const bad = f.frame === "pause" || (ack && f.packet.syndrome !== "ack");
+      const solid = f.id === focus;
+      const chosen = f.id === this.chosen;
+      // One name at a time: the packet the reader chose, or else this beat's.
+      const named = chosen || (solid && this.chosen === null);
+      const says = control ? (f.frame === "pause" ? "XOFF" : "XON") : cnp ? "CNP" : String(f.packet.psn % 100).padStart(2, "0");
+      const wide = says.length * 7 + 12;
+      const [start, stop] = f.hop === "to_switch" ? CABLES.near : CABLES.far;
+      const x = start + 4 + wide / 2 + done * (stop - start - wide - 12);
+      const name = control ? `PFC ${f.frame === "pause" ? "pause" : "resume"}` : packetName(f.packet).split(",")[0];
+      // A name extends away from the host, never over its blocks.
+      const leans = (f.from === 0) === (f.hop === "to_switch");
       const ce = !control && f.packet.ecn === "congested";
-      return svg("g", {
-        class: `rs-packet rs-${control ? (f.frame === "pause" ? "nak" : "ack") : packetClass(f.packet)}${control ? " rs-control" : ""}${f.id === this.selected ? " rs-chosen" : ""}`,
-        transform: `translate(${f.from === 0 ? along : WIDTH - along} ${f.hop === "to_switch" ? LANE_OUT : LANE_IN})`, "data-flight": f.id,
-        ...pressable(`${name}${ce ? ", marked CE" : ""}. Show its headers.`, () => this.onPacket(f.id)),
-      }, svg("title", {}, name), svg("rect", { x: -wide / 2, y: -11, width: wide, height: 22, rx: 4 }), svg("text", { y: 4, "text-anchor": "middle" }, text),
-      ce && svg("text", { y: -15, "text-anchor": "middle", class: "rs-ce" }, "CE"));
+      return { solid, node: svg("g", {
+        class: `rs-packet${solid ? " rs-solid" : ""}${chosen ? " rs-chosen" : ""}${bad ? " rs-fault" : ""}${ce ? " rs-ce" : ""}`, transform: `translate(${mirror(f.from, x)} ${f.hop === "to_switch" ? CABLES.out : CABLES.in})`,
+        ...pressable(`${name}${control ? "" : `, PSN ${f.packet.psn}`}${ce ? ", marked CE" : ""}. Show its headers.`, () => this.onPacket(f.id)),
+      }, svg("title", {}, control || cnp ? name : `${name}, PSN ${f.packet.psn}`), svg("rect", { x: -wide / 2, y: -13, width: wide, height: 26, rx: 5 }), text(0, 4.5, says, null, "middle"),
+      (named || ce) && text(named ? (leans ? -wide / 2 : wide / 2) : 0, -20, named ? `${name}${control || cnp ? "" : ` ${f.packet.psn}`}${ce ? ", CE" : ""}` : "CE", "rs-packet-name", !named ? "middle" : leans ? "start" : "end")) };
     });
-    // The oldest is drawn last, so that a crowd hides its tail, not its head.
-    this.packets.replaceChildren(...chips.reverse());
+    // The oldest goes on top, so that a crowd hides its tail, not its head;
+    // the one this beat is about goes on top of them all.
+    this.packets.replaceChildren(...chips.reverse().sort((p, q) => p.solid - q.solid).map((chip) => chip.node));
   }
+}
+
+function value([, was], [prefix, is, suffix]) {
+  const old = was !== is && was !== "" && is !== "";
+  return [old && svg("tspan", { class: "rs-old" }, String(was)), old ? " → " : prefix && `${prefix} `, String(is), suffix && `${is === "" ? "" : " "}${suffix}`];
 }

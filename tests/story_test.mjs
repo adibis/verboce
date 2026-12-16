@@ -1,0 +1,78 @@
+// SPDX-License-Identifier: MIT
+
+// Tells the story of every example, and of programs that reach the rarer
+// events, and checks that no step is left without words, values or an end.
+
+import assert from "node:assert/strict";
+import { readdir, readFile } from "node:fs/promises";
+import { Engine } from "../web/engine.js";
+import { PANELS } from "../web/panels.js";
+import { beatsOf, BLOCK_VALUES, missing } from "../web/story.js";
+import { isBad, NOTES } from "../web/words.js";
+
+// The panels build elements. Nothing here looks at them.
+const node = () => ({ append() {}, setAttribute() {}, addEventListener() {} });
+globalThis.document = { createElement: node, createElementNS: node };
+
+const { instance } = await WebAssembly.instantiate(await readFile(new URL("../zig-out/bin/rnic-sim.wasm", import.meta.url)), {});
+const engine = new Engine(instance.exports);
+
+const programs = {
+  "no retries left": "retry 1\nreg a.s 64\nreg b.d 64 write\ndrop a 1\ndrop a 2\nwrite a.s b.d\npoll a",
+  "no receive, ever": "rnr_retry 1\nreg a.s 64\nsend a.s\npoll a",
+  "a receive that is too small": "reg a.s 64\nreg b.i 16\nrecv b.i\nsend a.s\npoll a",
+  "a bad local key": "reg a.s 64 pd 2\nreg b.d 64 write\nwrite a.s b.d\npoll a",
+  "a full completion queue": "cq 1\nreg a.s 64\nreg b.d 64 write\nwrite a.s b.d\nwrite a.s b.d\nwait 500",
+  "both hosts send": "reg a.s 4096 write\nreg b.d 4096 write\nwrite a.s b.d\nwrite b.d a.s\npoll a\npoll b",
+  "a duplicate and a late packet": "reg a.s 4096\nreg b.d 4096 write\ndup a 2\ndelay a 3 50\nwrite a.s b.d\npoll a",
+  "immediate data": "reg a.s 64\nreg b.d 64 write\nrecv b.d 0\nwrite_imm a.s b.d 64 7\npoll b",
+  "a burst that does not fit": "buffer 4k\npfc off\nreg a.s 64\nburst b 12\nwait 100",
+  "a poll that never ends": "poll a",
+  "a mistake": "nonsense",
+  "nothing": "",
+};
+for (const file of await readdir(new URL("../examples/", import.meta.url))) programs[file] = await readFile(new URL(`../examples/${file}`, import.meta.url), "utf8");
+
+const told = new Set();
+function check(name, source, losses = []) {
+  const states = engine.record(source, losses);
+  const beats = beatsOf(states, source);
+  let end = 0;
+  beats.forEach((beat, i) => {
+    const where = `${name}, beat ${i + 1}: ${beat.text}`;
+    assert.equal(beat.from, end, `${where}: starts where the one before ended`);
+    end = beat.to;
+    assert.ok(beat.text.length > 0 && beat.text.length <= 150, `${where}: fits two lines`);
+    assert.doesNotMatch(beat.text, /undefined|null|NaN/, where);
+    assert.equal(beat.bad, beat.notes.some(isBad));
+    const find = (...kinds) => beat.notes.findLast((n) => kinds.includes(n.kind));
+    const lit = new Set(beat.walk.stages.flat());
+    if (lit.size > 0) assert.ok(lit.has(beat.walk.peak), `${where}: its main block is one it passes`);
+    for (const id of beat.walk.faults) assert.ok(lit.has(id), `${where}: ${id} is at fault but not lit`);
+    for (const id of lit) assert.doesNotMatch(BLOCK_VALUES[id](states[beat.to], beat.walk.host, find).join(" "), /undefined|null/, `${where}: ${id}`);
+    for (const { draw } of Object.values(PANELS)) for (const h of [0, 1]) draw({
+      engine, states, before: states[beat.from], after: states[beat.to], beat, h, from: h, to: h, upTo: beat.to,
+      lost: missing(beats, i + 1, states), rows: 4, packetId: states[beat.to].wire[0]?.id, view: {}, onLose() {},
+    });
+    for (const n of beat.notes) told.add(n.kind);
+  });
+  if (beats.length > 0) assert.equal(end, states.length - 1, `${name}: the story reaches the end`);
+  return { states, beats };
+}
+
+for (const [name, source] of Object.entries(programs)) {
+  const { states, beats } = check(name, source);
+  // Lose what is on the wire at a few moments, as a reader would.
+  for (const beat of beats.filter((_, i) => i % 7 === 3)) {
+    const state = states[beat.to];
+    const flight = state.wire.find((f) => f.hop !== "in_switch");
+    if (!flight) continue;
+    const again = check(`${name}, with a loss`, source, [{ step: state.steps, flight: flight.id }]);
+    assert.ok(again.beats.some((b) => b.byHand), `${name}: the loss is told`);
+  }
+}
+
+const carried = ["packet_queued", "packet_forwarded", "other_forwarded", "wait_over"];
+const missed = Object.keys(NOTES).filter((kind) => !told.has(kind) && !carried.includes(kind));
+assert.deepEqual(missed, [], "every kind of event is told by some program above");
+console.log(`${Object.keys(programs).length} programs told, with every kind of event`);

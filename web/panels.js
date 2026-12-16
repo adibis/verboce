@@ -1,221 +1,245 @@
 // SPDX-License-Identifier: MIT
 
-// The inspector: one panel for each structure, field by field.
+// The state behind the drawing, one structure at a time, field by field.
+// Every panel fits its space: it shows the entry a beat touched and counts
+// the others.
 
 import { el, svg } from "./elements.js";
 import { HOSTS, hex, kilobytes, OPCODES, OPERATIONS, packetName, percent, PHASES, plural, size, STATUSES, SYNDROMES, WAITING } from "./words.js";
 
 const PSN_MASK = 0xffffff;
-const section = (title, hint, ...body) => el("section", { class: "rs-section" }, el("h4", {}, title, hint && el("span", {}, hint)), body);
+const yes = (flag) => (flag ? "yes" : "no");
+const entries = (n) => (n === 1 ? "1 entry" : `${n} entries`);
 const empty = (text) => el("p", { class: "rs-empty" }, text);
+const heading = (title, hint) => el("h4", {}, title, hint && el("span", {}, hint));
+const column = (title, hint, ...rows) => el("div", { class: "rs-column" }, heading(title, hint), rows);
 
-/** Labelled values. A third entry says why a value should not be read. */
-const fields = (rows) => el("dl", { class: "rs-fields" }, rows.filter(Boolean).map(([name, value, off]) => el("div", { class: off ? "rs-off" : null, title: off || null }, el("dt", {}, name), el("dd", {}, String(value)))));
-
-/** A structure drawn as consecutive segments, each with its length. */
-const layout = (segments) => el("div", { class: "rs-layout" }, segments.filter(Boolean).map(([name, bytes, rows, role]) =>
-  el("div", { class: `rs-segment rs-${role ?? "path"}` }, el("h5", {}, name, el("span", {}, bytes)), rows.length > 0 && fields(rows))));
-
-function table(heads, rows) {
-  return el("div", { class: "rs-scroll" }, el("table", {},
-    el("thead", {}, el("tr", {}, heads.map((h) => el("th", { scope: "col" }, h)))),
-    el("tbody", {}, rows.map((row) => el("tr", { class: row.bad ? "rs-bad-row" : null }, row.cells.map((c) => el("td", {}, String(c))))))));
+/** A field, and what it was when the beat began if that differs. */
+function row(name, value, was = value, bad = false) {
+  const changed = String(value) !== String(was);
+  return el("div", { class: `rs-row${changed ? " rs-changed" : ""}${bad ? " rs-fault" : ""}` }, el("span", {}, name), el("span", {}, changed && [el("s", {}, String(was)), " → "], String(value)));
 }
 
-const yes = (flag) => (flag ? 1 : 0);
+/** A structure as consecutive segments. [name, length, rows, whether used] */
+const layout = (segments) => el("div", { class: "rs-layout" }, segments.filter(Boolean).map(([name, bytes, rows, off]) =>
+  el("div", { class: `rs-segment${off ? " rs-off" : ""}` }, heading(name, bytes), rows.filter(Boolean).map(([field, value]) => el("div", { class: "rs-row" }, el("span", {}, field), el("span", {}, String(value)))))));
 
-// A READ is one request, however many packets of data it asks for.
-const progress = (w) => (w.operation === "read" ? (w.packets_built > 0 ? "requested" : "not requested yet") : `${w.packets_built} of ${plural(w.packets, "packet")} built`);
+/** One of several entries, with a way to the others. */
+function pager(items, view, draw, none) {
+  if (items.length === 0) return [empty(none)];
+  const first = Math.max(0, items.findIndex((item) => item.touched));
+  const at = Math.min(view.page ?? first, items.length - 1);
+  const turn = (by) => () => view.turn(at + by);
+  return [el("div", { class: "rs-pager" }, heading(items[at].title, items[at].hint),
+    items.length > 1 && el("span", {}, el("button", { type: "button", disabled: at === 0, onclick: turn(-1) }, "Previous"), ` ${at + 1} of ${items.length} `, el("button", { type: "button", disabled: at === items.length - 1, onclick: turn(1) }, "Next"))),
+  draw(items[at].entry, items[at])];
+}
 
-function wqe({ host }) {
-  const queues = [];
-  const one = (w) => {
-    const far = w.operation !== "send";
-    return el("details", { class: "rs-entry", open: w === host.sends[0] },
-      el("summary", {}, `WQE ${w.id}`, el("span", {}, `${OPERATIONS[w.operation]}, ${progress(w)}`)),
-      layout([
-        ["Control segment", "16 B", [["opcode", OPERATIONS[w.operation]], ["wqe_index", w.index], ["qpn", hex(host.qp.number, 6)], ["size (16 B units)", far ? 3 : 2],
-          ["signaled", yes(w.signaled)], ["fence", yes(w.fence)], w.operation === "write_imm" && ["immediate", hex(w.immediate, 8)]]],
-        far && ["Remote address segment", "16 B", [["raddr", hex(w.remote_addr, 8)], ["rkey", hex(w.remote_key, 8)]], "host"],
-        ["Data segment", "16 B", [["addr", hex(w.local_addr, 8)], ["lkey", hex(w.local_key, 8)], ["byte_count", w.len]], "state"],
-      ]));
+// What a beat removed is still shown for that beat, marked as gone.
+const withGone = (now, before, id) => [...before.filter((e) => !now.some((n) => n[id] === e[id])).map((e) => [e, true]), ...now.map((e) => [e, false])];
+
+function wqe({ before, after, h, beat, view }) {
+  const [was, is] = [before.hosts[h], after.hosts[h]];
+  const touched = (w, queue) => {
+    const old = was[queue].find((o) => o.id === w.id);
+    return !old || old.packets_built !== w.packets_built;
   };
-  queues.push(section("Send queue", `producer ${host.qp.sends_posted}, done ${host.qp.sends_posted - host.sends.length}`, host.sends.length ? host.sends.map(one) : empty("No work request is posted and unfinished.")));
-  queues.push(section("Receive queue", `producer ${host.qp.receives_posted}, used ${host.qp.receives_posted - host.receives.length}`, host.receives.length
-    ? table(["WQE", "index", "addr", "lkey", "byte_count"], host.receives.map((w) => ({ cells: [w.id, w.index, hex(w.addr, 8), hex(w.key, 8), w.len] })))
-    : empty("No receive is posted. A SEND that arrived now would draw an RNR NAK.")));
-  return queues;
+  const progress = (w) => (w.operation === "read" ? (w.packets_built > 0 ? "requested" : "not requested yet") : `${w.packets_built} of ${plural(w.packets, "packet")} built`);
+  const items = [
+    ...withGone(is.sends, was.sends, "id").map(([w, gone]) => ({ entry: w, touched: gone || touched(w, "sends"), title: `WQE ${w.id} in the send queue`, hint: `${OPERATIONS[w.operation]}, ${gone ? "finished in this step" : progress(w)}` })),
+    ...withGone(is.receives, was.receives, "id").map(([w, gone]) => ({ entry: w, touched: gone || touched(w, "receives") || beat?.notes.some((n) => n.kind === "receive_taken" && n.value === w.id), title: `WQE ${w.id} in the receive queue`, hint: gone ? "used in this step" : "waiting for a SEND", receive: true })),
+  ];
+  const none = `No work is posted on host ${HOSTS[h]}.${beat?.notes.some((n) => n.kind === "receive_missing" && n.host === h) ? " That is why the SEND was refused." : ""}`;
+  return pager(items, view, (w, item) => {
+    if (item.receive) return layout([["Data segment", "16 B", [["addr", hex(w.addr, 8)], ["lkey", hex(w.key, 8)], ["byte_count", w.len]]]]);
+    const far = w.operation !== "send";
+    return layout([
+      ["Control segment", "16 B", [["opcode", OPERATIONS[w.operation].replace(" with immediate", ", imm")], ["wqe_index", w.index], ["qpn", hex(is.qp.number, 6)], ["signaled", yes(w.signaled)], ["fence", yes(w.fence)], w.operation === "write_imm" && ["immediate", hex(w.immediate, 8)]]],
+      far && ["Remote address segment", "16 B", [["raddr", hex(w.remote_addr, 8)], ["rkey", hex(w.remote_key, 8)]]],
+      ["Data segment", "16 B", [["addr", hex(w.local_addr, 8)], ["lkey", hex(w.local_key, 8)], ["byte_count", w.len]]],
+    ]);
+  }, none);
 }
 
 const CQE_OPCODES = { send: "SEND", write: "RDMA_WRITE", write_imm: "RDMA_WRITE", read: "RDMA_READ" };
 
-function cqe({ state, host }) {
-  const one = (c, i) => {
-    const bad = c.status !== "success" ? "Not defined when the status is an error" : null;
+function cqe({ before, after, h, view }) {
+  const [was, is] = [before.hosts[h], after.hosts[h]];
+  const items = withGone(is.completions, was.completions, "index").map(([c, gone]) => ({
+    entry: c, touched: gone || !was.completions.some((o) => o.index === c.index), title: `CQE ${c.index}`, hint: gone ? "taken by software in this step" : "waiting to be polled",
+  }));
+  const lost = is.completions_lost > 0 ? ` ${plural(is.completions_lost, "completion")} lost because the queue was full.` : "";
+  return [...pager(items, view, (c) => {
+    const failed = c.status !== "success";
     const received = c.operation === "recv";
-    return el("details", { class: `rs-entry${bad ? " rs-bad-row" : ""}`, open: i === 0 },
-      el("summary", {}, `CQE ${c.index}`, el("span", {}, `WQE ${c.work_id}, ${STATUSES[c.status]}`)),
-      layout([
-        ["Always valid", "", [["wr_id", c.work_id], ["status", STATUSES[c.status]], ["qp_num", hex(host.qp.number, 6)], ["owner", c.owner]]],
-        ["Valid on success", "", [["opcode", received ? (c.immediate === null ? "RECV" : "RECV_RDMA_WITH_IMM") : CQE_OPCODES[c.operation], bad], ["byte_len", c.bytes, bad],
-          c.immediate !== null && ["imm_data", hex(c.immediate, 8), bad]], "state"],
-      ]));
-  };
-  return [section("Completion queue", `${host.completions.length} of ${state.config.completions} used, ${host.qp.completions_written} written`,
-    host.completions.length ? host.completions.map(one) : empty("No completion is waiting to be polled.")),
-  host.completions_lost > 0 && el("p", { class: "rs-bad-text" }, `${plural(host.completions_lost, "completion")} lost: the queue was full.`)];
+    return layout([
+      ["Always valid", "", [["wr_id", c.work_id], ["status", STATUSES[c.status]], ["qp_num", hex(is.qp.number, 6)], ["owner", c.owner]]],
+      [failed ? "Not defined: the status is an error" : "Valid on success", "", [["opcode", received ? (c.immediate === null ? "RECV" : "RECV_RDMA_WITH_IMM") : CQE_OPCODES[c.operation]], ["byte_len", c.bytes], c.immediate !== null && ["imm_data", hex(c.immediate, 8)]].filter(Boolean).map(([name, v]) => [name, failed ? "undefined" : v]), failed],
+    ]);
+  }, `No completion is waiting on host ${HOSTS[h]}.${lost}`), items.length > 0 && lost && el("p", { class: "rs-empty" }, lost)];
 }
 
-function mr({ host }) {
-  return [section("Key table", `${host.regions.length} of 8`, host.regions.length === 0 ? empty("Nothing is registered.") : host.regions.map((r) =>
-    el("details", { class: `rs-entry${r.valid ? "" : " rs-bad-row"}`, open: true },
-      el("summary", {}, r.name, el("span", {}, r.valid ? "valid" : "deregistered")),
-      layout([
-        ["Key", "32 bits", [["lkey", hex(r.key, 8)], ["rkey", hex(r.key, 8)], ["table index", r.key >> 8], ["key byte", hex(r.key & 0xff, 2)]], "state"],
-        ["Region", "", [["start", hex(r.addr, 8)], ["length", r.len], ["pd", r.domain]], "state"],
-        ["Access flags", "", [["LOCAL_WRITE", yes(r.local_write)], ["REMOTE_WRITE", yes(r.remote_write)], ["REMOTE_READ", yes(r.remote_read)]], "state"],
-      ]))))];
+function mr({ after, h, beat }) {
+  const { regions } = after.hosts[h];
+  if (regions.length === 0) return [empty(`Nothing is registered on host ${HOSTS[h]}.`)];
+  const refused = beat?.notes.find((n) => n.kind === "key_refused" && n.host === h);
+  const used = beat?.notes.find((n) => n.kind === "key_accepted" && n.host === h);
+  const heads = ["region", "lkey = rkey", "index", "key byte", "start", "length", "PD", "LOCAL_WRITE", "REMOTE_WRITE", "REMOTE_READ", "valid"];
+  return [heading(`Key table of host ${HOSTS[h]}`, `${regions.length} of 8 entries`), el("table", {},
+    el("thead", {}, el("tr", {}, heads.map((name) => el("th", { scope: "col" }, name)))),
+    el("tbody", {}, regions.map((r) => el("tr", { class: refused?.value === r.key ? "rs-changed rs-fault" : used?.value === r.key ? "rs-changed" : null },
+      [r.name, hex(r.key, 8), r.key >> 8, hex(r.key & 0xff, 2), hex(r.addr, 8), r.len, r.domain, yes(r.local_write), yes(r.remote_write), yes(r.remote_read), yes(r.valid)].map((v) => el("td", {}, String(v)))))))];
 }
 
-/** The sequence space as one host's sender and the other's receiver see it. */
-function psnStrip(state, from) {
-  const sender = state.hosts[from];
-  const expected = state.hosts[1 - from].qp.expected_psn;
-  const ahead = (a, b) => ((a - b + 0x1800000) & PSN_MASK) - 0x800000;
-  const { next_psn, oldest_unacked, send_psn } = sender.qp;
-  const used = ahead(next_psn, state.config.first_psn);
-  const count = 40;
-  const from0 = Math.max(0, Math.min(ahead(oldest_unacked, state.config.first_psn) - 6, used + 4 - count));
-  const cells = Array.from({ length: count }, (_, i) => {
-    const psn = (state.config.first_psn + Math.max(0, from0) + i) & PSN_MASK;
-    let kind = "unsent";
-    if (ahead(psn, oldest_unacked) < 0) kind = "done";
-    else if (ahead(psn, next_psn) < 0) kind = ahead(psn, send_psn) >= 0 ? "again" : ahead(psn, expected) < 0 ? "landed" : "flying";
-    return el("li", { class: `rs-psn-${kind}${psn === expected ? " rs-psn-expected" : ""}`, title: `PSN ${psn}: ${PSN_KINDS[kind]}${psn === expected ? "; the receiver expects this one next" : ""}` }, String(psn % 100).padStart(2, "0"));
+const ahead = (a, b) => ((a - b + 0x1800000) & PSN_MASK) - 0x800000;
+
+function psn({ before, after, from, beat, lost, rows }) {
+  const to = 1 - from;
+  const [was, is] = [before.hosts[from], after.hosts[from]];
+  const [wasPeer, peer] = [before.hosts[to].qp, after.hosts[to].qp];
+  const q = is.qp;
+  const gone = new Set(lost.filter((l) => l.kind === "data").map((l) => l.psn));
+  const first = after.config.first_psn;
+  const base = (first + Math.max(0, ahead(q.oldest_unacked, first) - 4)) & PSN_MASK;
+  const cells = Array.from({ length: 16 }, (_, i) => {
+    const n = (base + i) & PSN_MASK;
+    const [kind, says] = ahead(n, q.oldest_unacked) < 0 ? ["done", "acknowledged"] : ahead(n, q.next_psn) >= 0 ? ["", "not used yet"] : gone.has(n) ? ["lost", "lost"]
+      : ahead(n, q.send_psn) >= 0 ? ["again", "to be resent"] : ahead(n, peer.expected_psn) < 0 ? ["landed", "received, not yet acknowledged"] : ["flying", "sent"];
+    const expected = n === peer.expected_psn;
+    return el("li", { class: `rs-psn-${kind || "unused"}${expected ? " rs-expected" : ""}`, title: `PSN ${n}: ${says}${expected ? `. Host ${HOSTS[to]} expects it next` : ""}` }, i === 0 ? n : String(n % 100).padStart(2, "0"));
   });
-  return section(`PSN, ${HOSTS[from]} to ${HOSTS[1 - from]}`, `last two digits, from ${(state.config.first_psn + Math.max(0, from0)) & PSN_MASK}`, el("ol", { class: "rs-psns" }, cells));
-}
-const PSN_KINDS = { done: "acknowledged", landed: "received, not yet acknowledged", flying: "sent", again: "to be resent", unsent: "not sent yet" };
-const psnKey = () => el("ul", { class: "rs-key" }, Object.entries(PSN_KINDS).map(([kind, text]) => el("li", {}, el("i", { class: `rs-psn-${kind}` }), text)), el("li", {}, el("i", { class: "rs-psn-expected" }), "expected next by the receiver"));
-
-function psn({ state, host, h }) {
-  const q = host.qp;
+  const timer = (host) => (host.qp.timer === null ? "off" : `at tick ${host.qp.timer}`);
+  const held = (e) => (!e ? "not held" : e.waiting_to_resend ? "to be resent" : `sent ${e.transmissions}×`);
+  const span = (e) => (e.span > 1 ? `PSN ${e.psn} to ${(e.psn + e.span - 1) & PSN_MASK}` : `PSN ${e.psn}`);
+  const starved = q.wait_until !== null || was.qp.wait_until !== null;
+  const changedEntry = is.replay.findIndex((e) => held(e) !== held(was.replay.find((o) => o.psn === e.psn)));
+  const start = Math.max(0, Math.min(changedEntry, is.replay.length - rows));
+  const shown = is.replay.slice(start, start + rows);
+  const bad = (h, ...kinds) => beat?.notes.some((n) => n.host === h && kinds.includes(n.kind)) ?? false;
+  const rnr = (host) => (after.config.rnr_retries === 7 ? "no limit" : host.qp.receiver_retries_left);
   return [
-    psnStrip(state, h), psnKey(),
-    section("Requester", q.waiting === null ? "sending" : WAITING[q.waiting][0], fields([
-      ["oldest unacknowledged", q.oldest_unacked], ["sends next", q.send_psn], ["next new PSN", q.next_psn],
-      ["retry timer", q.timer === null ? "off" : `expires at ${q.timer}`], ["retries left", `${q.retries_left} of ${state.config.retries}`],
-      ["RNR retries left", state.config.rnr_retries === 7 ? "no limit" : `${q.receiver_retries_left} of ${state.config.rnr_retries}`],
-      ["RNR back-off", q.wait_until === null ? "no" : `until ${q.wait_until}`],
-    ])),
-    section("Replay buffer", `${host.replay.length} of ${state.config.replay}`, host.replay.length ? table(["PSN", "WQE", "sent", "AckReq", "state"], host.replay.map((e) => ({
-      bad: e.waiting_to_resend,
-      cells: [e.span > 1 ? `${e.psn}–${(e.psn + e.span - 1) & PSN_MASK}` : e.psn, e.work_id, `${e.transmissions}×`, yes(e.ack_request), e.waiting_to_resend ? "to be resent" : "awaiting ACK"],
-    }))) : empty("Nothing is unacknowledged.")),
-    section("Responder", q.complained ? "NAK sent, waiting for that PSN" : null, fields([["expected PSN", q.expected_psn], ["MSN", q.msn], ["NAKs sent", host.counters.naks_sent]])),
-    section("Answers waiting to leave", null, host.answers.length ? table(["answer", "PSN"], host.answers.map((a) => ({
-      cells: a.acknowledge ? [SYNDROMES[a.acknowledge.syndrome][1], a.acknowledge.psn] : [`READ data, ${a.read.sent} of ${a.read.packets} sent`, (a.read.psn + a.read.sent) & PSN_MASK],
-    }))) : empty("None.")),
-    section("Counted so far", null, fields([["sent", host.counters.packets_sent], ["resent", host.counters.packets_resent], ["received", host.counters.packets_received], ["timeouts", host.counters.timeouts]])),
+    el("div", { class: "rs-wide" }, heading(`PSN, ${HOSTS[from]} to ${HOSTS[to]}`, `underlined: expected next by host ${HOSTS[to]}`), el("ol", { class: "rs-psns" }, cells)),
+    el("div", { class: "rs-columns" },
+      column(`Sender, host ${HOSTS[from]}`, q.waiting && q.waiting !== "idle" ? WAITING[q.waiting].split(":")[0] : null,
+        row("oldest unacknowledged", q.oldest_unacked, was.qp.oldest_unacked), row("sends next", q.send_psn, was.qp.send_psn),
+        starved ? row("RNR back-off", q.wait_until === null ? "over" : `until ${q.wait_until}`, was.qp.wait_until === null ? "no" : `until ${was.qp.wait_until}`) : row("retry timer", timer(is), timer(was), bad(from, "timer_expired")),
+        starved ? row("RNR retries left", rnr(is), rnr(was)) : row("retries left", q.retries_left, was.qp.retries_left)),
+      column(`Replay buffer, ${is.replay.length} of ${after.config.replay}`, is.replay.length > rows ? `${start + 1} to ${start + rows} shown` : null,
+        shown.length > 0 ? shown.map((e) => row(`${span(e)}, WQE ${e.work_id}`, held(e), held(was.replay.find((o) => o.psn === e.psn)))) : empty("Nothing waits for an acknowledgement.")),
+      column(`Receiver, host ${HOSTS[to]}`, null,
+        row("expects PSN", peer.expected_psn, wasPeer.expected_psn), row("NAK outstanding", yes(peer.complained), yes(wasPeer.complained), bad(to, "gap_seen", "receive_missing")),
+        row("MSN", peer.msn, wasPeer.msn), row("QP state", peer.state === "failed" ? "ERROR" : "RTS", wasPeer.state === "failed" ? "ERROR" : "RTS", bad(to, "pair_failed")))),
   ];
 }
 
-/** A value over time, as steps, with named levels across it. */
-function chart(title, samples, read, top, show, levels = []) {
-  const [w, h, left, right] = [520, 110, 56, 44];
-  const last = Math.max(1, samples.at(-1)?.now ?? 1);
-  const x = (now) => left + (now / last) * (w - left - right);
-  const y = (value) => h - 18 - (Math.min(value, top) / top) * (h - 30);
-  let d = "";
-  samples.forEach((s, i) => { d += i === 0 ? `M${x(s.now)} ${y(read(s))}` : `H${x(s.now).toFixed(1)}V${y(read(s)).toFixed(1)}`; });
-  const now = samples.at(-1);
-  return section(title, now ? show(read(now)) : null, svg("svg", { viewBox: `0 0 ${w} ${h}`, class: "rs-chart", role: "img", "aria-label": `${title} over time, now ${now ? show(read(now)) : "nothing"}` },
+/** A value over the whole run so far. The axis is the length of the run. */
+function chart(title, states, count, read, top, show, levels = []) {
+  const [w, h, left, right] = [330, 150, 56, 38];
+  const total = Math.max(1, states.at(-1).now);
+  const x = (now) => left + (now / total) * (w - left - right);
+  const y = (value) => h - 20 - (Math.min(value, top) / top) * (h - 34);
+  const past = states.slice(0, count + 1);
+  let d = `M${x(0)} ${y(read(past[0]))}`;
+  for (const state of past) d += `H${x(state.now).toFixed(1)}V${y(read(state)).toFixed(1)}`;
+  const now = past.at(-1);
+  return el("div", { class: "rs-column" }, heading(title, show(read(now))), svg("svg", { viewBox: `0 0 ${w} ${h}`, class: "rs-chart", role: "img", "aria-label": `${title}: now ${show(read(now))}` },
     svg("line", { x1: left, x2: w - right, y1: y(0), y2: y(0), class: "rs-axis" }),
-    [0, top].map((v) => svg("text", { x: left - 5, y: y(v) + 4, "text-anchor": "end" }, show(v))),
-    svg("text", { x: left, y: h - 3 }, "0"), svg("text", { x: w - right, y: h - 3, "text-anchor": "end" }, `tick ${last}`),
-    levels.filter(([, v]) => v <= top).map(([name, v, className]) => [svg("line", { x1: left, x2: w - right, y1: y(v), y2: y(v), class: `rs-level ${className}` }), svg("text", { x: w - right + 4, y: y(v) + 4, class: `rs-level-name ${className}` }, name)]),
-    d && svg("path", { d, class: "rs-trace" })));
+    [0, top].map((v) => svg("text", { x: left - 6, y: y(v) + 4, "text-anchor": "end" }, show(v))),
+    svg("text", { x: left, y: h - 4 }, "tick 0"), svg("text", { x: w - right, y: h - 4, "text-anchor": "end" }, total),
+    levels.filter(([, v]) => v <= top).map(([name, v, kind]) => [svg("line", { x1: left, x2: w - right, y1: y(v), y2: y(v), class: `rs-level ${kind}` }), svg("text", { x: w - right + 4, y: y(v) + 4, class: `rs-level-name ${kind}` }, name)]),
+    svg("path", { d, class: "rs-trace" }), svg("circle", { cx: x(now.now), cy: y(read(now)), r: 4, class: "rs-now" })));
 }
 
-function dcqcn({ state, host, h, samples }) {
-  const l = host.limiter;
-  const limited = l.phase !== "unlimited";
-  const c = state.config.congestion;
-  const off = limited ? null : "Only kept while the rate is being held down";
-  return [
-    chart(`Sending rate of host ${HOSTS[h]}`, samples, (s) => s.rates[h], 65536, percent),
-    section("Rate limiter (reaction point)", PHASES[l.phase], fields([
-      ["current rate RC", percent(l.rate)], ["target rate RT", percent(l.target), off], ["alpha", (l.alpha / 65536).toFixed(3), off],
-      ["timer steps T", `${l.timer_steps} of 5`, off], ["byte steps BC", `${l.byte_steps} of 5`, off],
-      ["next step", limited ? `at ${l.timer}` : "none", off], ["bytes counted", limited ? `${l.bytes} of ${c.bytes}` : 0, off], ["rate cuts", l.cuts],
-    ])),
-    section("CNP generation (notification point)", c.enabled ? `at most one in ${c.notify_interval} ticks` : "off", fields([
-      ["CE packets received", host.counters.congested_received], ["CNPs sent", host.counters.notifications_sent],
-      ["CNP owed", yes(host.qp.notify)], ["next allowed", host.qp.notify_after === null || host.qp.notify_after <= state.now ? "now" : `at ${host.qp.notify_after}`],
-    ])),
-  ];
+function dcqcn({ states, before, after, from, upTo }) {
+  const to = 1 - from;
+  const [was, is] = [before.hosts[from].limiter, after.hosts[from].limiter];
+  const [wasPeer, peer] = [before.hosts[to], after.hosts[to]];
+  const limited = is.phase !== "unlimited";
+  const kept = (l, text) => (l.phase === "unlimited" ? "not kept" : text);
+  const steps = (l) => kept(l, `${l.timer_steps} by time, ${l.byte_steps} by bytes`);
+  const { enabled, notify_interval } = after.config.congestion;
+  if (!enabled) return [empty("DCQCN is off in this program. Nobody answers a CE mark.")];
+  return [el("div", { class: "rs-columns" },
+    chart(`Sending rate of host ${HOSTS[from]}`, states, upTo, (s) => s.hosts[from].limiter.rate, 65536, percent),
+    column(`Rate limiter, host ${HOSTS[from]}`, PHASES[is.phase],
+      row("current rate", percent(is.rate), percent(was.rate), is.rate < was.rate), row("target rate", percent(is.target), percent(was.target)),
+      row("alpha", kept(is, (is.alpha / 65536).toFixed(3)), kept(was, (was.alpha / 65536).toFixed(3))), row("recovery steps", steps(is), steps(was)),
+      row("next step", limited ? `at tick ${is.timer}` : "none", is.phase === was.phase && is.timer === was.timer ? undefined : was.phase === "unlimited" ? "none" : `at tick ${was.timer}`), row("rate cuts", is.cuts, was.cuts)),
+    column(`Notifications, host ${HOSTS[to]}`, `one in ${notify_interval} ticks at most`,
+      row("CE packets received", peer.counters.congested_received, wasPeer.counters.congested_received), row("CNP owed", yes(peer.qp.notify), yes(wasPeer.qp.notify)),
+      row("CNPs sent", peer.counters.notifications_sent, wasPeer.counters.notifications_sent)))];
 }
 
-function switchPanel({ state, samples }) {
-  const { marking, pausing, buffer, slowdown } = state.config;
+function queues({ states, before, after, to, upTo }) {
+  const { marking, pausing, buffer, slowdown } = after.config;
+  const [was, is] = [before.ports[to], after.ports[to]];
   const levels = [marking.enabled && ["Kmin", marking.low, "rs-mark"], marking.enabled && ["Kmax", marking.high, "rs-mark"], pausing.enabled && ["XOFF", pausing.stop, "rs-stop"]].filter(Boolean);
-  return [1, 0].filter((to) => to === 1 || state.ports[to].peak > 0).map((to) => {
-    const port = state.ports[to];
-    const top = Math.max(port.peak, ...levels.map(([, v]) => v), 4096) * 1.1;
-    return [
-      chart(`Queue towards host ${HOSTS[to]}`, samples, (s) => s.queues[to], top, kilobytes, levels),
-      section(`Port towards host ${HOSTS[to]}`, slowdown[to] > 1 ? `1/${slowdown[to]} of line rate` : "line rate", fields([
-        ["queued", `${port.bytes} B`], [`of it from ${HOSTS[1 - to]}`, `${port.from_peer} B`], ["buffer", `${buffer} B`], ["highest", `${port.peak} B`],
-        ["marked CE", port.marked], ["dropped", port.dropped], ["PFC pauses sent", port.pauses], [`holding ${HOSTS[1 - to]} paused`, yes(port.pausing)],
-      ])),
-    ];
-  }).concat([section("Thresholds", null, fields([
-    ["ECN", marking.enabled ? `${size(marking.low)} to ${size(marking.high)}, up to ${marking.percent}%` : "off"],
-    ["PFC", pausing.enabled ? `XOFF ${size(pausing.stop)}, XON ${size(pausing.go)}` : "off"],
-  ]))]);
+  const top = Math.max(states.at(-1).ports[to].peak, ...levels.map(([, v]) => v), 4096) * 1.1;
+  const peer = HOSTS[1 - to];
+  return [el("div", { class: "rs-columns" },
+    chart(`Queue to host ${HOSTS[to]}`, states, upTo, (s) => s.ports[to].bytes, top, kilobytes, levels),
+    column(`Port to host ${HOSTS[to]}`, slowdown[to] > 1 ? `1/${slowdown[to]} of line rate` : "line rate",
+      row(`queued from host ${peer}`, kilobytes(is.from_peer), kilobytes(was.from_peer)), row("marked CE", is.marked, was.marked), row("dropped", is.dropped, was.dropped, is.dropped > was.dropped),
+      row("PFC pauses sent", is.pauses, was.pauses, is.pauses > was.pauses), row(`host ${peer} held`, yes(is.pausing), yes(was.pausing), is.pausing && !was.pausing)),
+    column("Settings", null,
+      row("ECN, Kmin to Kmax", marking.enabled ? `${size(marking.low)} to ${size(marking.high)}` : "off"), marking.enabled && row("ECN, Pmax", `${marking.percent}%`),
+      row("PFC, XOFF and XON", pausing.enabled ? `${size(pausing.stop)}, ${size(pausing.go)}` : "off"), row("buffer", size(buffer))))];
 }
 
-function packet({ state, chosen, onLose }) {
-  const f = state.wire.find((flight) => flight.id === chosen);
-  if (!f) return [empty(chosen === null ? "Choose a packet on a cable to see its headers, or to lose it." : "That packet has arrived. Choose another, or step back.")];
-  if (f.frame !== "roce") return [section(`PFC ${f.frame === "pause" ? "pause" : "resume"} frame`, `to host ${HOSTS[1 - f.from]}`, layout([
-    ["Ethernet", "14 B", [["dst", "01:80:C2:00:00:01"], ["EtherType", "0x8808"]], "host"],
-    ["MAC control", "", [["opcode", "0x0101"], ["priority enable", "3 only"], ["quanta", f.frame === "pause" ? "until resumed" : 0]]],
-  ]), empty("It works on one cable and one priority. Nothing in it names a queue pair."))];
+function headersOf(f) {
+  if (f.frame !== "roce") return [
+    ["Ethernet", "14 B", [["destination", "01:80:C2:00:00:01"], ["EtherType", "0x8808, MAC control"]], "A pause frame covers one cable and one priority. It names no queue pair."],
+    ["PFC", "", [["opcode", "0x0101"], ["priority enable", "3 only"], ["pause time", f.frame === "pause" ? "until resumed" : "0, resume"]], "A pause frame covers one cable and one priority. It names no queue pair."],
+  ];
   const p = f.packet;
-  const cnp = p.opcode === "congestion_notification";
-  const has = (name) => OPCODES[p.opcode][1].includes(name);
   const reth = ["write_first", "write_only", "write_only_imm", "read_request"].includes(p.opcode);
   const aeth = p.opcode === "acknowledge" || ["read_response_first", "read_response_last", "read_response_only"].includes(p.opcode);
-  const lost = f.hop !== "in_switch";
-  return [section(packetName(p), `${HOSTS[f.from]} to ${HOSTS[1 - f.from]}, ${f.wire_length} B on the wire`,
-    layout([
-      ["Ethernet", "14 B", [["EtherType", "0x0800"], ["priority", f.priority]], "host"],
-      ["IPv4", "20 B", [["protocol", "17 (UDP)"], ["ECN", { not_capable: "00 Not-ECT", capable: "10 ECT(0)", congested: "11 CE" }[p.ecn]]], "host"],
-      ["UDP", "8 B", [["dst port", 4791]], "host"],
-      ["BTH", "12 B", [["opcode", `${hex(OPCODES[p.opcode][0], 2)} ${OPCODES[p.opcode][1]}`], ["PadCnt", f.pad], ["DestQP", hex(f.dest_qp, 6)], ["AckReq", yes(p.ack_request)], ["PSN", p.psn]]],
-      reth && ["RETH", "16 B", [["virtual address", hex(p.remote_addr, 8)], ["R_Key", hex(p.key, 8)], ["DMA length", p.message_len]]],
-      aeth && ["AETH", "4 B", [["syndrome", `${hex(SYNDROMES[p.syndrome][0], 2)} ${SYNDROMES[p.syndrome][1]}`], ["MSN", p.msn]]],
-      has("Immediate") && ["ImmDt", "4 B", [["immediate", hex(p.immediate, 8)]]],
-      cnp && ["Reserved", "16 B", []],
-      p.payload_len > 0 && ["Payload", `${p.payload_len + f.pad} B`, [["data", `${p.payload_len} B`], ["pad", `${f.pad} B`]], "state"],
-      ["ICRC", "4 B", []], ["Ethernet FCS", "4 B", [], "host"],
-    ])),
-  el("button", { type: "button", class: "rs-lose", disabled: !lost, onclick: () => onLose(f.id) }, lost ? "Lose this packet" : "Held in the switch")];
+  return [
+    ["Ethernet", "14 B", [["EtherType", "0x0800, IPv4"], ["priority", f.priority]], "PFC pauses by priority, which the switch derives from the DSCP field."],
+    ["IPv4", "20 B", [["protocol", "17, UDP"], ["ECN", { not_capable: "00, Not-ECT", capable: "10, ECT(0)", congested: "11, CE" }[p.ecn]]], "A switch that marks changes only these two ECN bits."],
+    ["UDP", "8 B", [["destination port", "4791, RoCEv2"]], "The source port varies by connection, so that networks can spread the load."],
+    ["BTH", "12 B", [["opcode", `${hex(OPCODES[p.opcode][0], 2)}, ${OPCODES[p.opcode][1]}`], ["DestQP", hex(f.dest_qp, 6)], ["PSN", p.psn], ["AckReq", yes(p.ack_request)], ["PadCnt", f.pad]], "The receiver checks the PSN before anything in the packet takes effect."],
+    reth && ["RETH", "16 B", [["virtual address", hex(p.remote_addr, 8)], ["R_Key", hex(p.key, 8)], ["DMA length", p.message_len]], "Only the first packet of a message says where the data goes."],
+    aeth && ["AETH", "4 B", [["syndrome", `${hex(SYNDROMES[p.syndrome][0], 2)}, ${SYNDROMES[p.syndrome][1]}`], ["MSN", p.msn]], "The syndrome tells an ACK from each kind of NAK."],
+    OPCODES[p.opcode][1].includes("Immediate") && ["ImmDt", "4 B", [["immediate", hex(p.immediate, 8)]], "Handed to the receiver in its CQE."],
+    p.opcode === "congestion_notification" && ["Reserved", "16 B", [], "A CNP is a BTH and sixteen reserved bytes."],
+    p.payload_len > 0 && ["Payload", `${p.payload_len + f.pad} B`, [["data", `${p.payload_len} B`], ["pad", `${f.pad} B`]], "Padded to a multiple of four bytes."],
+    ["ICRC", "4 B", [], "Covers what no switch may change, so the ECN bits are outside it."],
+    ["FCS", "4 B", [], "Ethernet's own check, computed again on each cable."],
+  ].filter(Boolean);
 }
 
-function memory({ host, h, engine }) {
-  if (host.regions.length === 0) return [empty("Nothing is registered.")];
-  return host.regions.map((r) => {
-    const bytes = engine.memory(h, r).subarray(0, 128);
-    const rows = [];
-    for (let at = 0; at < bytes.length; at += 16) rows.push(`${hex(r.addr + at)}  ${Array.from(bytes.subarray(at, at + 16), (b) => b.toString(16).padStart(2, "0")).join(" ")}`);
-    return section(r.name, r.len > 128 ? `first 128 of ${r.len} bytes` : plural(r.len, "byte"), el("pre", { tabindex: 0 }, rows.join("\n")));
-  });
+function packet({ after, packetId, view, onLose }) {
+  const f = after.wire.find((flight) => flight.id === packetId);
+  if (!f) return [empty("Choose a packet on a cable to see its headers, or to lose it.")];
+  const headers = headersOf(f);
+  const chosen = headers.find(([name]) => name === view.header) ?? headers.find(([name]) => name === "BTH") ?? headers[1];
+  return [
+    el("div", { class: "rs-pager" }, heading(f.frame === "roce" ? `${packetName(f.packet)}${f.packet.opcode === "congestion_notification" ? "" : `, PSN ${f.packet.psn}`}` : `PFC ${f.frame === "pause" ? "pause" : "resume"}`, f.frame === "roce" ? `${HOSTS[f.from]} to ${HOSTS[1 - f.from]}, ${f.wire_length} B on the wire` : `to host ${HOSTS[1 - f.from]}`),
+      f.hop !== "in_switch" && el("button", { type: "button", class: "rs-lose", onclick: () => onLose(f) }, "Lose this packet")),
+    el("div", { class: "rs-headers", role: "group", "aria-label": "Headers" }, headers.map(([name, bytes]) => el("button", { type: "button", "aria-pressed": String(name === chosen[0]), onclick: () => view.choose(name) }, name, el("span", {}, bytes)))),
+    el("div", { class: "rs-columns" }, el("div", { class: "rs-column" }, chosen[2].map(([name, v]) => row(name, v))), el("p", { class: "rs-empty" }, chosen[3])),
+  ];
 }
 
-// Whether a panel belongs to one host decides if the host buttons show.
+function memory({ after, h, beat, engine }) {
+  const { regions } = after.hosts[h];
+  if (regions.length === 0) return [empty(`Nothing is registered on host ${HOSTS[h]}.`)];
+  const write = beat?.notes.findLast((n) => n.kind === "payload_written" && n.host === h);
+  const region = regions.find((r) => write && write.value >= r.addr && write.value < r.addr + r.len) ?? regions[0];
+  const bytes = engine.memory(after, h, region);
+  const offset = write ? Math.max(0, (write.value - region.addr - 16) & ~15) : 0;
+  const lines = [];
+  for (let at = offset; at < Math.min(bytes.length, offset + 96); at += 16) {
+    const fresh = write && region.addr + at >= write.value && region.addr + at < write.value + write.bytes;
+    lines.push(el("div", { class: fresh ? "rs-changed" : null }, `${hex(region.addr + at, 8)}  ${Array.from(bytes.subarray(at, at + 16), (b) => b.toString(16).padStart(2, "0")).join(" ")}`));
+  }
+  return [heading(`${region.name}, ${region.len.toLocaleString("en")} bytes`, write ? `${write.bytes.toLocaleString("en")} bytes written at ${hex(write.value)} in this step` : regions.length > 1 ? `first of ${regions.length} regions` : "first 96 bytes"), el("pre", {}, lines)];
+}
+
+// "perHost" panels show one host, chosen by the reader or the beat. The
+// others show both ends of one direction.
 export const PANELS = {
-  WQE: { draw: wqe, perHost: true }, CQE: { draw: cqe, perHost: true }, MR: { draw: mr, perHost: true }, PSN: { draw: psn, perHost: true, name: "PSN and retry" },
-  DCQCN: { draw: dcqcn, perHost: true }, Switch: { draw: switchPanel, name: "PFC and ECN" }, Packet: { draw: packet }, Memory: { draw: memory, perHost: true },
+  WQE: { draw: wqe, perHost: true }, CQE: { draw: cqe, perHost: true }, MR: { draw: mr, perHost: true }, PSN: { draw: psn, name: "PSN and retry" },
+  DCQCN: { draw: dcqcn }, Switch: { draw: queues, name: "PFC and ECN" }, Packet: { draw: packet }, Memory: { draw: memory, perHost: true },
 };

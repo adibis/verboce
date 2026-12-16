@@ -64,14 +64,15 @@ smoke test.
 ```sh
 zig build test    # unit tests
 zig build         # zig-out/bin/rnic-sim.wasm
-zig build smoke   # drive that module from Node
+zig build smoke   # drive that module from Node, alone and through the page's code
 zig build web     # the page, the module and the examples in zig-out/web
 ```
 
 `zig-out/web` is a complete page once it is served over HTTP. To put the
 simulator in another page, copy that directory, load `simulator.css` and call
 `mount(element, { base, examples })` from `simulator.js`, where `base` is the
-address the directory is served from.
+address the directory is served from. It fills the height of the window; set
+`--rs-height` on the element to give it less.
 
 Run `scripts/precommit-check.sh staged` before a commit; CI runs the same
 checks.

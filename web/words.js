@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: MIT
 
-// How the model's names are said to a reader, and which block each event
-// belongs to.
+// How the model's names are said to a reader.
 
 export const HOSTS = ["a", "b"];
 const LINE = 65536;
@@ -11,7 +10,6 @@ export const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
 export const percent = (share) => `${Math.round((share / LINE) * 100)}%`;
 export const size = (n) => (n >= 1024 && n % 1024 === 0 ? `${n / 1024}k` : String(n));
 export const kilobytes = (n) => `${(n / 1024).toFixed(1)} KB`;
-export const ticksLeft = (at, now) => `${Math.max(0, at - now)} ticks`;
 
 export const OPCODES = {
   send_first: [0x00, "SEND First"], send_middle: [0x01, "SEND Middle"], send_last: [0x02, "SEND Last"], send_only: [0x04, "SEND Only"],
@@ -33,17 +31,16 @@ export const STATUSES = {
   remote_operation_error: "remote operation error", retry_exceeded: "transport retry counter exceeded",
   rnr_retry_exceeded: "RNR retry counter exceeded", flushed: "flushed",
 };
-// The long form explains; the short one has to fit a block.
 export const WAITING = {
-  idle: ["nothing to send", "idle"],
-  failed: ["the queue pair is in its error state", "QP in error"],
-  receiver_not_ready: ["backing off: the peer had no receive posted", "RNR back-off"],
-  replay_full: ["waiting for room in the replay buffer", "replay full"],
-  too_many_reads: ["waiting: too many READs are outstanding", "READ limit"],
-  fenced: ["fenced: an earlier READ has not finished", "fenced"],
-  bad_local_buffer: ["waiting for older work before failing: a local buffer was refused", "bad lkey"],
-  paused: ["held by PFC: the switch has paused this port", "PFC pause"],
-  rate_limited: ["held by the rate limiter", "rate limited"],
+  idle: "nothing to send",
+  failed: "the queue pair is in its error state",
+  receiver_not_ready: "backing off: the peer had no receive posted",
+  replay_full: "waiting for room in the replay buffer",
+  too_many_reads: "waiting: too many READs are outstanding",
+  fenced: "fenced: an earlier READ has not finished",
+  bad_local_buffer: "waiting for older work before failing: a local buffer was refused",
+  paused: "held by PFC: the switch has paused this port",
+  rate_limited: "held by the rate limiter",
 };
 export const VIOLATIONS = {
   unknown_key: "no valid entry has that key", wrong_domain: "the region is in another protection domain",
@@ -53,55 +50,41 @@ export const PHASES = {
   unlimited: "line rate", fast_recovery: "fast recovery", additive_increase: "additive increase", hyper_increase: "hyper increase",
 };
 
-const isReadData = (opcode) => opcode.startsWith("read_response");
+export const isReadData = (opcode) => opcode.startsWith("read_response");
 // Packets and the notes about them carry the same two fields.
 export const packetName = (p) => (p.opcode === "acknowledge" ? SYNDROMES[p.syndrome][1] : OPCODES[p.opcode][1]);
-const packetLabel = (p) => (p.opcode === "congestion_notification" ? "a CNP" : `${packetName(p)}, PSN ${p.psn ?? p.value}`);
-export function packetClass(p) {
-  if (p.opcode === "acknowledge") return p.syndrome === "ack" ? "ack" : "nak";
-  if (p.opcode === "congestion_notification") return "cnp";
-  return p.opcode === "read_request" ? "request" : "data";
-}
+export const packetLabel = (p) => (p.opcode === "congestion_notification" ? "a CNP" : `${packetName(p)}, PSN ${p.psn ?? p.value}`);
+const host = (say) => ({ say: (n) => `Host ${HOSTS[n.host]} ${say(n)}.` });
+const inSwitch = (say) => ({ say: (n) => `The switch ${say(n)}.` });
 
-const sentBy = (n) => {
-  if (n.opcode === "congestion_notification") return ["cnp", "build"];
-  return n.opcode === "acknowledge" || isReadData(n.opcode) ? ["respond", "build"] : ["build", "replay"];
-};
-const receivedBy = (n) => {
-  if (n.opcode === "congestion_notification") return ["parse", "limiter"];
-  return n.opcode === "acknowledge" ? ["parse", "replay"] : ["parse", "psn"];
-};
-const host = (blocks, say) => ({ blocks, say: (n) => `Host ${HOSTS[n.host]} ${say(n)}.` });
-const inSwitch = (say) => ({ blocks: ["switch"], say: (n) => `The switch ${say(n)}.` });
-
-// Each kind of note: the blocks it lights, and the sentence for it.
+// The sentence for each kind of note, and whether it is bad news.
 export const NOTES = {
-  work_posted: host(["sq"], (n) => `posts WQE ${n.value} (${plural(n.bytes, "byte")}) to its send queue and rings the doorbell`),
-  receive_posted: host(["rq"], (n) => `posts receive WQE ${n.value} (${plural(n.bytes, "byte")})`),
-  completion_polled: host(["cq"], (n) => `polls the CQE of WQE ${n.value}: ${STATUSES[n.status]}`),
-  work_fetched: host(["sq", "fetch"], (n) => `fetches WQE ${n.value} from the send queue`),
-  payload_read: host(["dma", "memory"], (n) => `reads ${plural(n.bytes, "byte")} from memory at ${hex(n.value)}`),
-  packet_sent: host(sentBy, (n) => `sends ${packetLabel(n)}`),
-  packet_resent: host(sentBy, (n) => `resends ${packetLabel(n)}`),
-  packet_lost: { blocks: ["wire"], bad: true, say: (n) => `The cable loses ${packetLabel(n)}, from host ${HOSTS[n.host]}.` },
-  packet_duplicated: { blocks: ["wire"], say: (n) => `${packetLabel(n)} from host ${HOSTS[n.host]} is duplicated on the cable.` },
-  packet_delayed: { blocks: ["wire"], say: (n) => `${packetLabel(n)} from host ${HOSTS[n.host]} is held up on the cable.` },
-  packet_arrived: host(receivedBy, (n) => `receives ${packetLabel(n)}`),
-  packet_ignored: host(["parse"], (n) => `ignores PSN ${n.value}`),
-  duplicate_seen: host(["psn"], (n) => `has seen PSN ${n.value} before, and only answers it again`),
-  gap_seen: { ...host(["psn"], (n) => `expected an earlier packet than PSN ${n.value}, and drops it`), bad: true },
-  receive_missing: { ...host(["psn", "rq"], (n) => `has no receive posted for PSN ${n.value}`), bad: true },
-  receive_taken: host(["psn", "rq"], (n) => `uses receive WQE ${n.value} for this message`),
-  key_accepted: host(["keys", "dma"], (n) => `finds key ${hex(n.value)} valid for this access`),
-  key_refused: { ...host(["keys"], (n) => `refuses key ${hex(n.value)}: ${VIOLATIONS[n.violation]}`), bad: true },
-  payload_written: host(["dma", "memory"], (n) => `writes ${plural(n.bytes, "byte")} to memory at ${hex(n.value)}`),
-  acknowledged: host(["replay"], (n) => `frees the replay entry of PSN ${n.value}`),
-  went_back: host(["replay"], (n) => `goes back to PSN ${n.value}`),
-  timer_expired: { ...host(["replay"], (n) => `has waited too long for an answer to PSN ${n.value}: the retry timer expires`), bad: true },
-  wait_over: host(["fetch"], () => "has finished its RNR back-off"),
-  completion_written: host(["cqe", "cq"], (n) => `writes the CQE of WQE ${n.value}: ${STATUSES[n.status]}`),
-  completion_lost: { ...host(["cqe", "cq"], (n) => `has no room in its completion queue for the CQE of WQE ${n.value}`), bad: true },
-  pair_failed: { ...host(["context"], () => "moves its queue pair to the error state"), bad: true },
+  work_posted: host((n) => `posts WQE ${n.value} (${plural(n.bytes, "byte")}) to its send queue and rings the doorbell`),
+  receive_posted: host((n) => `posts receive WQE ${n.value} (${plural(n.bytes, "byte")})`),
+  completion_polled: host((n) => `polls the CQE of WQE ${n.value}: ${STATUSES[n.status]}`),
+  work_fetched: host((n) => `fetches WQE ${n.value} from the send queue`),
+  payload_read: host((n) => `reads ${plural(n.bytes, "byte")} from memory at ${hex(n.value)}`),
+  packet_sent: host((n) => `sends ${packetLabel(n)}`),
+  packet_resent: host((n) => `resends ${packetLabel(n)}`),
+  packet_lost: { bad: true, say: (n) => `The cable loses ${packetLabel(n)}, from host ${HOSTS[n.host]}.` },
+  packet_duplicated: { say: (n) => `${packetLabel(n)} from host ${HOSTS[n.host]} is duplicated on the cable.` },
+  packet_delayed: { say: (n) => `${packetLabel(n)} from host ${HOSTS[n.host]} is held up on the cable.` },
+  packet_arrived: host((n) => `receives ${packetLabel(n)}`),
+  packet_ignored: host((n) => `ignores PSN ${n.value}`),
+  duplicate_seen: host((n) => `has seen PSN ${n.value} before, and only answers it again`),
+  gap_seen: { ...host((n) => `expected an earlier packet than PSN ${n.value}, and drops it`), bad: true },
+  receive_missing: { ...host((n) => `has no receive posted for PSN ${n.value}`), bad: true },
+  receive_taken: host((n) => `uses receive WQE ${n.value} for this message`),
+  key_accepted: host((n) => `finds key ${hex(n.value)} valid for this access`),
+  key_refused: { ...host((n) => `refuses key ${hex(n.value)}: ${VIOLATIONS[n.violation]}`), bad: true },
+  payload_written: host((n) => `writes ${plural(n.bytes, "byte")} to memory at ${hex(n.value)}`),
+  acknowledged: host((n) => `frees the replay entry of PSN ${n.value}`),
+  went_back: host((n) => `goes back to PSN ${n.value}`),
+  timer_expired: { ...host((n) => `has waited too long for an answer to PSN ${n.value}: the retry timer expires`), bad: true },
+  wait_over: host(() => "has finished its RNR back-off"),
+  completion_written: host((n) => `writes the CQE of WQE ${n.value}: ${STATUSES[n.status]}`),
+  completion_lost: { ...host((n) => `has no room in its completion queue for the CQE of WQE ${n.value}`), bad: true },
+  pair_failed: { ...host(() => "moves its queue pair to the error state"), bad: true },
   packet_queued: inSwitch((n) => `queues ${packetLabel(n)} towards host ${HOSTS[1 - n.host]}`),
   packet_marked: inSwitch((n) => `queues ${packetLabel(n)} and marks it CE: the queue has passed its ECN threshold`),
   packet_dropped: { ...inSwitch((n) => `has no room left and drops ${packetLabel(n)}`), bad: true },
@@ -111,25 +94,17 @@ export const NOTES = {
   other_dropped: inSwitch(() => "has no room left and drops another host's packet"),
   pause_sent: { ...inSwitch((n) => `holds ${kilobytes(n.bytes)} from host ${HOSTS[n.host]}, past XOFF, and sends it a PFC pause`), bad: true },
   unpause_sent: inSwitch((n) => `is down to ${kilobytes(n.bytes)} from host ${HOSTS[n.host]}, below XON, and lets it go on`),
-  pause_arrived: { ...host(["build"], () => "receives the PFC pause and stops sending data"), bad: true },
-  unpause_arrived: host(["build"], () => "may send data again"),
-  congestion_seen: host(["parse", "cnp"], (n) => `sees the CE mark on PSN ${n.value} and owes its sender a CNP`),
-  rate_cut: { ...host(["limiter"], (n) => `cuts its sending rate to ${percent(n.value)}`), bad: true },
-  rate_raised: host(["limiter"], (n) => `raises its sending rate to ${percent(n.value)}`),
-};
-export const noteBlocks = (n) => {
-  const { blocks } = NOTES[n.kind];
-  return typeof blocks === "function" ? blocks(n) : blocks;
+  pause_arrived: { ...host(() => "receives the PFC pause and stops sending data"), bad: true },
+  unpause_arrived: host(() => "may send data again"),
+  congestion_seen: host((n) => `sees the CE mark on PSN ${n.value} and owes its sender a CNP`),
+  rate_cut: { ...host((n) => `cuts its sending rate to ${percent(n.value)}`), bad: true },
+  rate_raised: host((n) => `raises its sending rate to ${percent(n.value)}`),
 };
 export const noteText = (n) => {
   const text = NOTES[n.kind].say(n);
   return text[0].toUpperCase() + text.slice(1);
 };
 export const isBad = (n) => NOTES[n.kind].bad === true || (n.kind === "completion_written" && n.status !== "success");
-// One line has to stand for a step in the list of steps: what went wrong if
-// anything did, else the packet, else whatever came first.
-export const headline = (notes) => notes.find(isBad) ?? notes.find((n) => n.kind === "packet_marked" || n.kind === "packet_sent" || n.kind === "packet_resent") ?? notes[0];
-
 export const STATEMENTS = [
   ["Memory", [
     ["reg a.src 4096 write read", "Register memory. write and read are what the peer may do"],
