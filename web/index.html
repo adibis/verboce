@@ -8,9 +8,9 @@
 <link rel="icon" href="data:,">
 <link rel="stylesheet" href="simulator.css">
 <style>
-  body { margin: 0 auto; padding: 1.25rem; max-width: 1500px; font-family: system-ui, sans-serif; background: #fff; color: #0f172a; }
+  body { margin: 0 auto; padding: 1.25rem; max-width: 1760px; background: #fff; color: #0f172a; }
   .dark body { background: #0f1117; color: #f1f5f9; }
-  h1 { font-size: 1.25rem; margin: 0 0 1rem; }
+  h1 { font: 700 1.125rem "Iosevka Charon Mono", monospace; margin: 0 0 0.75rem; }
 </style>
 </head>
 <body>
@@ -26,13 +26,10 @@
   mount(root, {
     base: document.baseURI,
     examples: [
-      ["write", "One RDMA WRITE"],
-      ["lost-packet", "A lost packet"],
-      ["lost-ack", "A lost acknowledgement"],
-      ["read", "A READ that loses data"],
-      ["receiver-not-ready", "No receive posted"],
-      ["refused-key", "A refused key"],
-      ["small-replay", "A small replay buffer"],
+      ["Moving data", [["write", "One RDMA WRITE"], ["read", "A READ that loses data"], ["fence", "A fence and an unsignaled READ"]]],
+      ["Congestion", [["congestion", "ECN and DCQCN"], ["pause", "PFC alone"], ["overflow", "Neither: the switch drops"], ["burst", "A burst from other hosts"]]],
+      ["Loss and retry", [["lost-packet", "A lost packet"], ["lost-ack", "A lost acknowledgement"], ["small-replay", "A small replay buffer"]]],
+      ["Refusals", [["receiver-not-ready", "No receive posted"], ["refused-key", "A refused key"]]],
     ],
   }).catch((error) => { root.textContent = `The simulator did not start: ${error.message}.`; });
 </script>
