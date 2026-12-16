@@ -6,6 +6,7 @@
 import assert from "node:assert/strict";
 import { readdir, readFile } from "node:fs/promises";
 import { Engine } from "../web/engine.js";
+import { addStatement, STATEMENTS } from "../web/language.js";
 import { PANELS } from "../web/panels.js";
 import { beatsOf, BLOCK_VALUES, missing } from "../web/story.js";
 import { isBad, NOTES } from "../web/words.js";
@@ -100,3 +101,23 @@ const carried = ["packet_queued", "packet_forwarded", "other_forwarded", "wait_o
 const missed = Object.keys(NOTES).filter((kind) => !told.has(kind) && !carried.includes(kind));
 assert.deepEqual(missed, [], "every kind of event is told by some program above");
 console.log(`${Object.keys(programs).length} programs told, with every kind of event`);
+// The guide's statements against the parser's, their limits and defaults.
+const parser = await readFile(new URL("../src/program.zig", import.meta.url), "utf8");
+const known = ["Setting", "Verb"].flatMap((name) => parser.match(new RegExp(`const ${name} = enum \\{([^}]*)\\}`))[1].split(",").map((word) => word.trim()));
+const listed = STATEMENTS.flatMap(([, , list]) => list);
+assert.deepEqual([...new Set(listed.map((s) => s.add.split(" ")[0]))].sort(), known.sort(), "the guide lists what the parser knows");
+const parses = (source) => engine.record(source, [])[0].status !== "invalid";
+const { config } = engine.record("", [])[0];
+for (const s of listed) {
+  for (const [name, source] of [["an empty program", ""], ...Object.entries(programs).filter(([name]) => name.endsWith(".rnic"))]) {
+    const { text, line } = addStatement(source, s.add);
+    assert.ok(parses(text), `${s.add} can be added to ${name}`);
+    assert.ok(text.split("\n")[line].startsWith(s.add.split(" ")[0]), `${s.add}: the added line is found in ${name}`);
+  }
+  if (s.initial) assert.doesNotMatch(String(s.initial(config)), /undefined|NaN/, `${s.add} has a default`);
+  if (s.low === undefined) continue;
+  const line = (n) => (s.add.startsWith("reg") ? `reg a.x ${n}` : s.host ? `${s.add.split(" ").slice(0, 2).join(" ")} ${n}` : `${s.add.split(" ")[0]} ${n}`);
+  for (const n of [s.low, s.high]) assert.ok(parses(line(n)), `${line(n)} is within limits`);
+  for (const n of [s.low - 1, s.high + 1]) assert.ok(!parses(line(n)), `${line(n)} is past them`);
+}
+
