@@ -234,16 +234,18 @@ function packet({ before, after, packetId, view, beat, onLose, onRestore, laterL
 function memory({ after, h, beat, engine }) {
   const { regions } = after.hosts[h];
   if (regions.length === 0) return [empty(`Nothing is registered on host ${HOSTS[h]}.`)];
-  const write = beat?.notes.findLast((n) => n.kind === "payload_written" && n.host === h);
+  const writes = beat?.notes.filter((n) => n.kind === "payload_written" && n.host === h) ?? [];
+  const write = writes.at(-1);
+  const total = writes.reduce((sum, n) => sum + n.bytes, 0);
   const region = regions.find((r) => write && write.value >= r.addr && write.value < r.addr + r.len) ?? regions[0];
   const bytes = engine.memory(after, h, region);
   const offset = write ? Math.max(0, (write.value - region.addr - 16) & ~15) : 0;
   const lines = [];
   for (let at = offset; at < Math.min(bytes.length, offset + 96); at += 16) {
-    const fresh = write && region.addr + at >= write.value && region.addr + at < write.value + write.bytes;
+    const fresh = writes.some((w) => region.addr + at >= w.value && region.addr + at < w.value + w.bytes);
     lines.push(el("div", { class: fresh ? "rs-changed" : null }, `${hex(region.addr + at, 8)}  ${Array.from(bytes.subarray(at, at + 16), (b) => b.toString(16).padStart(2, "0")).join(" ")}`));
   }
-  return [heading(`${region.name}, ${region.len.toLocaleString("en")} bytes`, write ? `${write.bytes.toLocaleString("en")} bytes written at ${hex(write.value)} in this step` : regions.length > 1 ? `first of ${regions.length} regions` : "first 96 bytes"), el("pre", {}, lines)];
+  return [heading(`${region.name}, ${region.len.toLocaleString("en")} bytes`, write ? `${total.toLocaleString("en")} bytes written in this step, ${writes.length > 1 ? "the last " : ""}at ${hex(write.value)}` : regions.length > 1 ? `first of ${regions.length} regions` : "first 96 bytes"), el("pre", {}, lines)];
 }
 
 // "perHost" panels show one host, chosen by the reader or the beat. The

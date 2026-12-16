@@ -1,16 +1,17 @@
-# The same slow port without rate
-# control. Only PFC is left to
-# protect the queue: the switch
-# stops host a and lets it go,
-# again and again.
+# Host b's port is eight times
+# slower than host a's, and only
+# PFC protects the queue: the
+# switch stops host a and lets it
+# go, again and again. Watch the
+# graph above the switch.
 replay 32
 slow   b 8
 dcqcn  off
 ecn    off
-pfc    8k 4k
+pfc    4k 2k
 
-reg  a.src 48k
-reg  b.dst 48k write
+reg  a.src 24k
+reg  b.dst 24k write
 fill a.src count
 
 write a.src b.dst

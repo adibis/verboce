@@ -4,7 +4,7 @@
 // acts on one packet, with its direct consequence. Each beat knows what to
 // say, which blocks it walks through, and whose state it changes.
 
-import { HOSTS, hex, isBad, isReadData, noteText, OPCODES, percent, plural, STATUSES, SYNDROMES, VIOLATIONS } from "./words.js";
+import { HOSTS, hex, isBad, isReadData, kilobytes, noteText, OPCODES, percent, plural, size, STATUSES, SYNDROMES, VIOLATIONS } from "./words.js";
 
 // These only carry a packet along. They play as movement in the next beat.
 const CARRIED = new Set(["packet_queued", "packet_forwarded", "other_forwarded"]);
@@ -15,8 +15,15 @@ const isSend = (n) => n.kind === "packet_sent" || n.kind === "packet_resent";
 /** What kind of frame a note is about. PFC frames carry no packet. */
 const frameOf = (state, note) => state.wire.find((f) => f.id === note.flight)?.frame ?? "roce";
 
-/** Groups recorded states. A beat runs from one state's index to another's. */
-export function beatsOf(states, source) {
+// Up to this many beats, each packet gets one of its own. A longer run tells
+// the routine ones together.
+const SHORT_RUN = 30;
+// The longest text that still fits two lines.
+export const MAX_TEXT = 158;
+
+/** Groups recorded states. A beat runs from one state's index to another's.
+    "every" keeps a beat for each packet however long the run. */
+export function beatsOf(states, source, every = false) {
   const lines = source.split("\n");
   const beats = [];
   let from = null;
@@ -62,6 +69,7 @@ export function beatsOf(states, source) {
   let notified = false;
   for (const beat of beats) {
     beat.bad = beat.notes.some(isBad);
+    beat.parts = [beat];
     beat.place = beat.notes.length === 0 ? 0 : beat.notes.some((n) => IN_SWITCH.has(n.kind)) ? "switch" : beat.notes[0].host;
     // The first notification is the moment the loop closes.
     const notifies = beat.notes.some((n) => n.opcode === "congestion_notification" && isSend(n));
@@ -71,13 +79,115 @@ export function beatsOf(states, source) {
     const raised = beat.notes.some((n) => n.kind === "rate_raised") && rates[0] !== rates[1];
     beat.key = beat.bad || beat.byHand || beat.lead !== null || raised || beat.notes.some((n) => ["packet_marked", "unpause_sent", "completion_written"].includes(n.kind));
     beat.text = tell(beat, states[beat.from], states[beat.to]);
-    beat.walk = walk(beat, states[beat.to]);
+    beat.walks = [walk(beat, states[beat.to])];
     beat.changes = changes(beat, states[beat.from], states[beat.to]);
   }
-  return beats;
+  return every || beats.length <= SHORT_RUN ? beats : together(beats, states);
 }
 
+/** What a beat does if it is one of many alike, or null if it is news. */
+function routine(beat, states) {
+  if (beat.setup || beat.byHand || beat.lead !== null || beat.notes.length === 0) return null;
+  const only = (...kinds) => beat.notes.every((n) => kinds.includes(n.kind));
+  const has = (kind) => beat.notes.some((n) => n.kind === kind);
+  if (only("packet_dropped")) return "drop";
+  if (has("gap_seen") && only("packet_arrived", "gap_seen", "congestion_seen") && states[beat.from].hosts[beat.place].qp.complained) return "late";
+  if (beat.key || beat.waited) return null;
+  if (has("packet_sent") && has("payload_read") && only("packet_sent", "payload_read", "key_accepted")) return "send";
+  if (has("packet_resent") && has("payload_read") && only("packet_resent", "payload_read", "key_accepted")) return "resend";
+  if (only("packet_sent") && beat.notes[0].opcode === "congestion_notification") return "notify";
+  if (only("rate_raised")) return "climb";
+  if (only("packet_arrived", "acknowledged") && has("acknowledged") && beat.notes[0].syndrome === "ack") return "free";
+  if (!has("payload_written") || !only("packet_arrived", "payload_written", "key_accepted", "acknowledged", "congestion_seen", "packet_sent")) return null;
+  const sent = beat.notes.find(isSend);
+  if (!sent) return "get";
+  return sent.opcode === "acknowledge" && sent.syndrome === "ack" ? "answer" : null;
+}
+
+// Packets lost to a full queue are kept apart from those that got through.
+const mixes = (parts, beat) => parts.every((p) => !(p.routine === "drop" && beat.routine !== "drop" && beat.routine !== "send") && !(beat.routine === "drop" && p.routine !== "drop" && p.routine !== "send"));
+
+/** Tells each kind of routine beat once on its own, and from then on joins
+    the ones that follow each other. */
+function together(beats, states) {
+  const known = new Set();
+  const joined = [];
+  let open = false;
+  for (const beat of beats) {
+    const kind = routine(beat, states);
+    beat.routine = kind;
+    const group = open ? joined.at(-1) : null;
+    open = kind !== null && known.has(kind);
+    if (kind !== null) known.add(kind);
+    if (!open || !group || !mixes(group.parts, beat)) {
+      joined.push(beat);
+      continue;
+    }
+    const parts = [...group.parts, beat];
+    const text = tellAll(parts, states);
+    if (text.length > MAX_TEXT) {
+      joined.push(beat);
+      continue;
+    }
+    const both = { ...beat, from: group.from, parts, text, notes: parts.flatMap((p) => p.notes), bad: group.bad || beat.bad, key: group.key || beat.key };
+    // Each host shows the last thing it did.
+    both.walks = [0, 1].map((h) => parts.findLast((p) => p.place === h)?.walks[0]).filter(Boolean);
+    both.changes = changes(both, states[both.from], states[both.to]);
+    joined[joined.length - 1] = both;
+  }
+  return joined;
+}
+
+/** One sentence for each thing done in a group, with the packets counted. */
+function tellAll(parts, states) {
+  const groups = new Map();
+  for (const part of parts) {
+    const key = `${part.place} ${part.routine === "answer" ? "get" : part.routine} ${part.notes[0].host}`;
+    groups.set(key, [...(groups.get(key) ?? []), part]);
+  }
+  return [...groups.values()].map((list) => {
+    const { routine: kind, place, to } = list.at(-1);
+    const me = `Host ${HOSTS[place]}`;
+    if (kind === "notify") return `${me} sends ${list.length === 1 ? "a CNP" : `${list.length} CNPs`}.`;
+    if (kind === "climb") return `${me}'s rate timer runs out${list.length === 1 ? "" : ` ${list.length} times`}, and the rate is still ${percent(states[to].hosts[place].limiter.rate)}.`;
+    const all = list.flatMap((p) => p.notes);
+    if (kind === "free") return `${list.length === 1 ? "An ACK frees" : `${list.length} ACKs free`} ${all.filter((n) => n.kind === "acknowledged").length} of ${name(place)}'s replay entries.`;
+    const psns = list.map((p) => p.notes.find((n) => ["packet_sent", "packet_resent", "packet_arrived", "packet_dropped"].includes(n.kind)).value);
+    const unbroken = psns.every((psn, i) => i === 0 || psn === ((psns[i - 1] + 1) & 0xffffff));
+    const which = psns.length === 1 ? `PSN ${psns[0]}` : psns.length === 2 ? `PSN ${psns[0]} and ${psns[1]}` : unbroken ? `PSN ${psns[0]} to ${psns.at(-1)}` : `${psns.length} packets`;
+    const marked = list.filter((p) => p.notes.some((n) => n.kind === "congestion_seen")).length;
+    const ce = marked === 0 ? "" : marked === psns.length ? (marked === 1 ? " (marked CE)" : marked === 2 ? " (both marked CE)" : " (all marked CE)") : ` (${marked} marked CE)`;
+    if (kind === "drop") return `The switch has no room for ${which}.`;
+    if (kind === "send") return `${me} sends ${which}.`;
+    if (kind === "resend") return `${me} resends ${which}.`;
+    if (kind === "late") return `${me} drops ${which}: it still waits for PSN ${states[to].hosts[place].qp.expected_psn}.`;
+    const wrote = all.filter((n) => n.kind === "payload_written").reduce((sum, n) => sum + n.bytes, 0);
+    const acks = all.filter(isSend).length;
+    return `${me} gets ${which}${ce}${acks > 0 ? "," : " and"} writes ${bytes(wrote)}${acks > 0 ? ` and sends ${acks === 1 ? "an ACK" : `${acks} ACKs`}` : ""}.`;
+  }).join(" ");
+}
+
+/** Adds to every state what its boxes show of the past: the last packet each
+    way, the last answer, and the bytes moved to and from memory. */
+export function tally(states) {
+  let now = [0, 1].map(() => ({ moved: 0, got: null, replied: null }));
+  for (const state of states) {
+    if (!state.byHand && state.notes.length > 0) {
+      now = now.map((t) => ({ ...t }));
+      for (const n of state.notes) {
+        const t = now[n.host];
+        if (n.kind === "payload_read" || n.kind === "payload_written") t.moved += n.bytes;
+        if (n.kind === "packet_arrived") t.got = short(n);
+        if (n.kind === "packet_sent" && (n.opcode === "acknowledge" || isReadData(n.opcode))) t.replied = short(n);
+      }
+    }
+    state.tally = now;
+  }
+}
+const short = (n) => (n.opcode === "congestion_notification" ? "CNP" : n.opcode === "acknowledge" ? `${SYNDROMES[n.syndrome][1].split(",")[0]} ${n.value}` : `PSN ${n.value}`);
+
 const DOES = { reg: "registers memory", fill: "fills a buffer", dereg: "withdraws a registration", drop: "arranges a fault", dup: "arranges a fault", delay: "arranges a fault", wait: "waits" };
+const name = (h) => `host ${HOSTS[h]}`;
 const list = (items) => (items.length > 1 ? `${items.slice(0, -1).join(", ")} and ${items.at(-1)}` : items[0]);
 const bytes = (n) => `${n.toLocaleString("en")} bytes`;
 
@@ -96,7 +206,6 @@ function tell(beat, before, after) {
   const { notes } = beat;
   const of = (kind) => notes.find((n) => n.kind === kind);
   if (beat.setup) return `The program ${list([...new Set(beat.setup.map((s) => DOES[s.split(/\s/)[0]] ?? "changes a setting"))])}.`;
-  const name = (h) => `host ${HOSTS[h]}`;
   const h = notes[0].host;
   const me = `Host ${HOSTS[h]}`;
   const peer = name(1 - h);
@@ -301,7 +410,7 @@ function changes(beat, before, after) {
 export const BLOCK_VALUES = {
   sq: (s, h) => ["", s.hosts[h].sends.length, "posted"],
   rq: (s, h) => ["", s.hosts[h].receives.length, "posted"],
-  cq: (s, h) => ["", s.hosts[h].completions.length, "waiting"],
+  cq: (s, h) => ["", s.hosts[h].completions.length, `of ${s.config.completions}`],
   memory: (s, h, find) => ["", "", find("payload_written", "payload_read") ? `at ${hex(find("payload_written", "payload_read").value)}` : ""],
   fetch: (s, h, find) => ["", "", find("work_fetched") ? `WQE ${find("work_fetched").value}` : ""],
   limiter: (s, h) => ["", percent(s.hosts[h].limiter.rate), ""],
@@ -314,7 +423,7 @@ export const BLOCK_VALUES = {
   },
   keys: (s, h, find) => ["", "", find("key_refused") ? "refused" : "key valid"],
   dma: (s, h, find) => ["", "", `${find("payload_written", "payload_read").bytes} B`],
-  replay: (s, h) => ["", s.hosts[h].replay.length, "held"],
+  replay: (s, h) => ["", s.hosts[h].replay.length, `of ${s.config.replay}`],
   psn: (s, h) => ["expects", s.hosts[h].qp.expected_psn, ""],
   parse: (s, h, find) => ["", "", find("packet_arrived").opcode === "congestion_notification" ? "CNP" : `PSN ${find("packet_arrived").value}`],
   cqe: (s, h, find) => ["", "", find("completion_written", "completion_lost") ? `WQE ${find("completion_written", "completion_lost").value}` : ""],
@@ -325,6 +434,35 @@ export const BLOCK_VALUES = {
     return ["", "", p.opcode === "acknowledge" ? SYNDROMES[p.syndrome][1].split(",")[0] : OPCODES[p.opcode][1].replace(" Response", "")];
   },
   cnp: (s, h) => ["", s.hosts[h].counters.notifications_sent, "sent"],
+};
+
+const filling = (n, of) => Math.min(1, n / of);
+/** The request that packets are being built from, or the last one. */
+const current = (host) => host.sends.find((w) => w.packets_built < w.packets) ?? host.sends.at(-1);
+
+/** What each block shows between the beats that touch it, and how full it is
+    when that has a meaning. */
+export const BLOCK_RESTS = {
+  sq: (s, h) => [`${s.hosts[h].sends.length} posted`],
+  rq: (s, h) => [`${s.hosts[h].receives.length} posted`],
+  cq: (s, h) => [`${s.hosts[h].completions.length} of ${s.config.completions}`, filling(s.hosts[h].completions.length, s.config.completions)],
+  memory: (s, h) => [`${size(s.hosts[h].regions.reduce((sum, r) => sum + r.len, 0))} in use`],
+  fetch: (s, h) => {
+    const w = current(s.hosts[h]);
+    if (!w) return ["idle"];
+    return w.operation === "read" ? [`WQE ${w.id}, READ`] : [`WQE ${w.id}, ${w.packets_built}/${w.packets}`, filling(w.packets_built, w.packets)];
+  },
+  limiter: (s, h) => [percent(s.hosts[h].limiter.rate), s.hosts[h].limiter.rate / 65536],
+  build: (s, h) => [s.hosts[h].qp.paused ? "paused" : `next ${s.hosts[h].qp.send_psn}`],
+  keys: (s, h) => [plural(s.hosts[h].regions.filter((r) => r.valid).length, "key")],
+  dma: (s, h) => [`${kilobytes(s.tally[h].moved)}`],
+  replay: (s, h) => [`${s.hosts[h].replay.length} of ${s.config.replay}`, filling(s.hosts[h].replay.length, s.config.replay)],
+  cqe: (s, h) => [`${s.hosts[h].qp.completions_written} written`],
+  psn: (s, h) => [`expects ${s.hosts[h].qp.expected_psn}`],
+  parse: (s, h) => [s.tally[h].got ?? "nothing yet"],
+  context: (s, h) => [s.hosts[h].qp.state === "failed" ? "ERROR" : "RTS"],
+  respond: (s, h) => [s.tally[h].replied ?? "nothing yet"],
+  cnp: (s, h) => [`${s.hosts[h].counters.notifications_sent} sent`],
 };
 
 /** Packets lost on a cable that no later packet has yet made good. */

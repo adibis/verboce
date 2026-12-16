@@ -8,8 +8,8 @@
 replay 32
 slow   b 4
 
-reg  a.src 48k
-reg  b.dst 48k write
+reg  a.src 40k
+reg  b.dst 40k write
 fill a.src count
 
 write a.src b.dst

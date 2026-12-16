@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: MIT
 
 // The drawing: two hosts with the blocks of their NICs, and the switch. At
-// rest it is quiet. A beat lights only what it touches, in causal order, and
-// leaves one block solid.
+// rest every block shows its state in grey. A beat lights only what it
+// touches, in causal order, and leaves one block of a host solid.
 
 import { pressable, refill, svg } from "./elements.js";
-import { BLOCK_VALUES, missing } from "./story.js";
-import { HOSTS, isBad, kilobytes, packetName } from "./words.js";
+import { BLOCK_RESTS, BLOCK_VALUES, missing } from "./story.js";
+import { BOXES, HOSTS, kilobytes, packetName, percent } from "./words.js";
 
 const WIDTH = 1416;
 const HEIGHT = 396;
@@ -15,10 +15,9 @@ const NAMES = { limiter: "DCQCN", keys: "MR", context: "PSN", replay: "PSN", cqe
 // Host a, in the arrangement of the rnic.io diagrams. Host b is its mirror
 // image, so that both face the switch.
 const BLOCKS = {};
-[["cq", "Completion Q"], ["sq", "Send Q"], ["memory", "Memory"], ["rq", "Receive Q"]].forEach(([id, name], i) => { BLOCKS[id] = { name, x: 18 + i * 104, y: 22, w: 98, h: 48 }; });
-[["fetch", "WQE Fetch"], ["limiter", "Rate Limiter"], ["build", "Packet Build"], ["keys", "MR / Key Table"], ["dma", "DMA Engine"], ["replay", "Replay / Retry"],
-  ["cqe", "CQE Gen"], ["psn", "PSN Check"], ["parse", "RX Parser"], ["context", "QP Context"], ["respond", "Response Gen"], ["cnp", "CNP Gen"]]
-  .forEach(([id, name], i) => { BLOCKS[id] = { name, x: 18 + (i % 3) * 142, y: 118 + Math.floor(i / 3) * 70, w: 122, h: 54 }; });
+["cq", "sq", "memory", "rq"].forEach((id, i) => { BLOCKS[id] = { name: BOXES[id][0], x: 18 + i * 104, y: 22, w: 98, h: 50 }; });
+["fetch", "limiter", "build", "keys", "dma", "replay", "cqe", "psn", "parse", "context", "respond", "cnp"]
+  .forEach((id, i) => { BLOCKS[id] = { name: BOXES[id][0], x: 18 + (i % 3) * 142, y: 118 + Math.floor(i / 3) * 70, w: 122, h: 54 }; });
 const ROUTES = {
   "sq fetch": "M131 70V115", "fetch limiter": "M140 145H157", "limiter build": "M282 145H299", "fetch build": "M140 145H299", "fetch keys": "M79 172V185", "replay keys": "M336 188V178H79V185", "respond keys": "M160 355H150V206H143",
   "memory dma": "M292 70V205H285", "dma memory": "M282 205H292V73", "dma build": "M262 188V180H336V175", "memory build": "M316 70V115",
@@ -28,6 +27,8 @@ const ROUTES = {
 };
 const CABLES = { out: 145, in: 285, near: [442, 631], far: [785, 974] };
 const SWITCH = { x: 633, y: 98, w: 150, h: 236 };
+// The charts above the switch. They stay in view through the whole run.
+const CHARTS = { x: 452, w: 512, top: 22, bottom: 76, gap: 22 };
 const TANK = { top: 142, bottom: 284, w: 38, xs: [643, 735] };
 const STAGE_MS = 200;
 // How much of the drawing a small screen shows: one host and its port.
@@ -42,10 +43,11 @@ export class Stage {
     this.onBlock = onBlock;
     this.chosen = null;
     this.art = svg("g");
+    this.middle = svg("g");
     this.packets = svg("g");
     this.root = svg("svg", { class: "rs-stage", role: "group", "aria-label": "Host a on the left, host b on the right and the switch between them" },
       svg("defs", {}, ["rest", "lit"].map((kind) => svg("marker", { id: `rs-tip-${kind}`, viewBox: "0 0 8 8", refX: 6, refY: 4, markerUnits: "userSpaceOnUse", markerWidth: 10, markerHeight: 10, orient: "auto" }, svg("path", { d: "M0 0L8 4L0 8z", class: `rs-tip-${kind}` })))),
-      this.art, this.packets);
+      this.art, this.middle, this.packets);
     this.look("all");
   }
 
@@ -60,7 +62,7 @@ export class Stage {
 
   /** What a small screen does not show must not take the focus either. */
   hideOthers() {
-    for (const group of this.art.querySelectorAll("[data-place]")) group.setAttribute("visibility", this.narrow && group.dataset.place !== String(this.place) ? "hidden" : "visible");
+    for (const group of this.root.querySelectorAll("[data-place]")) group.setAttribute("visibility", this.narrow && group.dataset.place !== String(this.place) ? "hidden" : "visible");
   }
 
   /** A new run. What it never uses is left out from the start, so that
@@ -68,13 +70,28 @@ export class Stage {
   open(states, beats, everything) {
     this.states = states;
     this.beats = beats;
-    this.shown = [0, 1].map((h) => new Set(everything ? Object.keys(BLOCKS) : states.at(-1).hosts[h].regions.length > 0 ? ["memory", "keys"] : []));
-    for (const { walk } of beats) for (const id of walk.stages.flat()) this.shown[walk.host].add(id);
+    this.shown = [0, 1].map((h) => new Set(everything ? Object.keys(BLOCKS) : states.at(-1).hosts[h].regions.length > 0 ? ["memory", "keys", "context"] : ["context"]));
+    for (const walk of beats.flatMap((beat) => beat.parts).flatMap((part) => part.walks)) for (const id of walk.stages.flat()) this.shown[walk.host].add(id);
     const { marking } = states[0].config;
     this.tanks = [0, 1].filter((to) => {
       const port = states.at(-1).ports[to];
       return everything || port.dropped + port.pauses > 0 || (marking.enabled && port.peak >= marking.low);
     });
+    const cut = [0, 1].filter((h) => states.at(-1).hosts[h].limiter.cuts > 0);
+    this.charts = [
+      ...this.tanks.map((to) => ({ title: `Queue to ${HOSTS[to]}`, open: ["Switch", null], read: (s) => s.ports[to].bytes, show: kilobytes, held: (s) => s.hosts[1 - to].qp.paused,
+        top: Math.max(states.at(-1).ports[to].peak, ...this.levels().map(([, at]) => at), 1) * 1.08, levels: this.levels() })),
+      ...cut.map((h) => ({ title: `Sending rate of ${HOSTS[h]}`, open: ["DCQCN", h], read: (s) => s.hosts[h].limiter.rate, show: percent, held: (s) => s.hosts[h].qp.paused, top: 65536, levels: [] })),
+    ].slice(0, 3);
+  }
+
+  /** The thresholds a queue is held against, lowest first. */
+  levels() {
+    const { marking, pausing, buffer } = this.states[0].config;
+    return [
+      marking.enabled && ["Kmin", marking.low, "rs-mark"], marking.enabled && ["Kmax", marking.high, "rs-mark"],
+      pausing.enabled && ["XON", pausing.go, "rs-stop"], pausing.enabled && ["XOFF", pausing.stop, "rs-stop"],
+    ].filter(Boolean).filter(([, bytes]) => bytes <= buffer).sort((p, q) => p[1] - q[1]);
   }
 
   /** Draws beat number "count", the count of beats told so far. Returns how
@@ -83,18 +100,39 @@ export class Stage {
     const beat = this.beats[count - 1];
     const after = this.states[beat ? (resting ? beat.from : beat.to) : 0];
     const before = this.states[beat ? beat.from : 0];
-    const walk = beat && !resting ? beat.walk : { host: 0, stages: [], peak: null, faults: new Set() };
     const gap = STAGE_MS * tempo;
     this.sizes = new Map();
-    // When each block lights: in the order the beat first reaches it.
-    const lights = new Map();
-    for (const id of walk.stages.flat()) if (!lights.has(id)) lights.set(id, lights.size * gap);
-    const end = lights.size * gap;
-    const parts = [0, 1].map((h) => svg("g", { "data-place": h }, this.drawHost(h, after, before, beat, walk, lights, end)));
-    parts.push(this.drawSwitch(after, resting ? null : beat), this.drawCables(after));
-
+    const parts = [];
     const arrows = [];
     const badges = [];
+    let end = 0;
+    for (const h of [0, 1]) {
+      const walk = (!resting && beat?.walks.find((w) => w.host === h)) || { host: h, stages: [], peak: null, faults: new Set() };
+      // When each block lights: in the order the beat first reaches it.
+      const lights = new Map();
+      for (const id of walk.stages.flat()) if (!lights.has(id)) lights.set(id, lights.size * gap);
+      const own = lights.size * gap;
+      end = Math.max(end, own);
+      parts.push(svg("g", { "data-place": h }, this.drawHost(h, after, before, beat, walk, lights, own)));
+      this.drawWalk(walk, lights, gap, arrows, badges);
+    }
+    parts.push(...this.drawCables(after));
+    this.art.replaceChildren(...parts, ...arrows, ...badges, ...this.drawMissing(resting ? count - 1 : count));
+    this.drawMiddle(beat ? (resting ? beat.from : beat.to) : 0, resting ? null : beat);
+    this.root.classList.toggle("rs-still", still);
+    this.hideOthers();
+    return still ? 0 : end;
+  }
+
+  /** The switch and its charts as they were in one recorded state. */
+  drawMiddle(index, beat = null) {
+    refill(this.middle, this.drawSwitch(this.states[index], beat), ...this.drawCharts(index));
+    if (this.narrow) this.hideOthers();
+  }
+
+  /** The arrows between the blocks of a walk, and the numbers of its stages. */
+  drawWalk(walk, lights, gap, arrows, badges) {
+    const used = new Map();
     walk.stages.forEach((stage, i) => {
       for (let k = 1; k < stage.length; k++) {
         const route = ROUTES[`${stage[k - 1]} ${stage[k]}`];
@@ -103,14 +141,52 @@ export class Stage {
       }
       if (walk.stages.length > 1) {
         const b = BLOCKS[stage.at(-1)];
-        const same = badges.filter((badge) => badge.id === stage.at(-1)).length;
-        badges.push({ id: stage.at(-1), node: svg("g", { class: "rs-badge", transform: `translate(${mirror(walk.host, b.x, b.w) + b.w - 6 - same * 20} ${b.y + 1})`, style: `--at:${lights.get(stage.at(-1))}ms` }, svg("circle", { r: 9 }), text(0, 4, String(i + 1), null, "middle")) });
+        const same = used.get(stage.at(-1)) ?? 0;
+        used.set(stage.at(-1), same + 1);
+        badges.push(svg("g", { class: "rs-badge", transform: `translate(${mirror(walk.host, b.x, b.w) + b.w - 6 - same * 20} ${b.y + 1})`, style: `--at:${lights.get(stage.at(-1))}ms` }, svg("circle", { r: 9 }), text(0, 4, String(i + 1), null, "middle")));
       }
     });
-    this.art.replaceChildren(...parts.flat(), ...arrows, ...badges.map((badge) => badge.node), ...this.drawMissing(resting ? count - 1 : count));
-    this.root.classList.toggle("rs-still", still);
-    this.hideOthers();
-    return still ? 0 : end;
+  }
+
+  /** The past of each queue and rate, up to one state. The axis is the length
+      of the whole run, and a tint covers the time the sender was paused. */
+  drawCharts(index) {
+    const n = this.charts.length;
+    const wide = (CHARTS.w - (n - 1) * CHARTS.gap) / Math.max(1, n);
+    const past = this.states.slice(0, index + 1);
+    const total = Math.max(1, this.states.at(-1).now);
+    const { top, bottom } = CHARTS;
+    return this.charts.map((chart, i) => {
+      const left = CHARTS.x + i * (wide + CHARTS.gap);
+      const right = left + wide - (chart.levels.length > 0 ? 38 : 0);
+      const x = (tick) => left + (tick / total) * (right - left);
+      const y = (v) => bottom - (Math.min(v, chart.top) / chart.top) * (bottom - top);
+      let last = chart.read(past[0]);
+      let d = `M${left} ${y(last)}`;
+      const held = [];
+      let since = null;
+      for (const state of past) {
+        const v = chart.read(state);
+        if (v !== last) d += `H${x(state.now).toFixed(1)}V${y(v).toFixed(1)}`;
+        last = v;
+        if (chart.held(state)) since ??= state.now;
+        else if (since !== null) { held.push([since, state.now]); since = null; }
+      }
+      const now = past.at(-1).now;
+      if (since !== null) held.push([since, now]);
+      let floor = Infinity;
+      return svg("g", { class: "rs-history", "data-place": "switch", "data-key": chart.title, ...pressable(`${chart.title}, now ${chart.show(last)}: show its state`, () => this.onBlock(...chart.open)) },
+        svg("rect", { x: left - 4, y: 0, width: wide + 8, height: 90, rx: 4, class: "rs-hit" }),
+        text(left, 13, chart.title, "rs-title"), text(right, 13, chart.show(last), "rs-figure", "end"),
+        held.map(([from, to]) => svg("rect", { x: x(from), y: top, width: Math.max(1.5, x(to) - x(from)), height: bottom - top, class: "rs-held" })),
+        chart.levels.map(([name, at, kind]) => {
+          floor = Math.min(y(at) + 4, floor - 11);
+          return [svg("line", { x1: left, x2: right, y1: y(at), y2: y(at), class: `rs-level ${kind}` }), text(right + 5, floor, name, `rs-level-name ${kind}`)];
+        }),
+        svg("line", { x1: left, x2: right, y1: bottom, y2: bottom, class: "rs-axis" }),
+        svg("path", { d: `${d}H${x(now).toFixed(1)}`, class: "rs-trace" }), svg("circle", { cx: x(now), cy: y(last), r: 3.5, class: "rs-now" }),
+        held.length > 0 && text(left, bottom + 13, "shaded: paused by PFC", "rs-level-name"));
+    });
   }
 
   drawHost(h, after, before, beat, walk, lights, end) {
@@ -121,6 +197,7 @@ export class Stage {
     ];
     const find = (...kinds) => beat.notes.findLast((n) => kinds.includes(n.kind));
     for (const [id, b] of Object.entries(BLOCKS)) {
+      const [rest, share] = BLOCK_RESTS[id](after, h);
       if (!this.shown[h].has(id)) continue;
       const x = mirror(h, b.x, b.w);
       const lit = walk.host === h && lights.has(id);
@@ -128,22 +205,28 @@ export class Stage {
       parts.push(svg("g", { class: classes.filter(Boolean).join(" "), style: lit ? `--at:${lights.get(id)}ms;--end:${end}ms` : null, ...pressable(`${b.name} of host ${HOSTS[h]}: show its state`, () => this.onBlock(NAMES[id] ?? "PSN", h)) },
         svg("rect", { x, y: b.y, width: b.w, height: b.h, rx: 6, class: "rs-box" }),
         svg("path", { d: `M${x + 3} ${b.y + 7}V${b.y + b.h - 7}`, class: "rs-edge" }),
-        text(x + 11, b.y + 20, b.name, "rs-name"),
-        lit && svg("text", { x: x + 11, y: b.y + 40, class: "rs-value" }, value(BLOCK_VALUES[id](before, h, find), BLOCK_VALUES[id](after, h, find)))));
+        svg("title", {}, `${b.name}: ${BOXES[id][1]}`),
+        text(x + 11, b.y + 19, b.name, "rs-name"),
+        lit ? svg("text", { x: x + 11, y: b.y + 37, class: "rs-value" }, value(BLOCK_VALUES[id](before, h, find), BLOCK_VALUES[id](after, h, find))) : text(x + 11, b.y + 37, rest, "rs-rest"),
+        share !== undefined && [
+          svg("rect", { x: x + 11, y: b.y + b.h - 7, width: b.w - 22, height: 3, rx: 1.5, class: "rs-meter" }),
+          share > 0 && svg("rect", { x: x + 11, y: b.y + b.h - 7, width: Math.max(2, (b.w - 22) * share), height: 3, rx: 1.5, class: "rs-full" }),
+        ]));
     }
     return parts;
   }
 
   drawSwitch(after, beat) {
     const { x, y, w, h } = SWITCH;
-    const { marking, pausing, buffer, slowdown } = after.config;
-    const acts = beat?.place === "switch";
-    const bad = acts && beat.bad;
-    const inside = svg("g", { "data-place": "switch", class: `rs-switch${acts ? " rs-lit" : ""}${bad ? " rs-fault" : ""}`, ...pressable("Switch: show its queues", () => this.onBlock("Switch", null)) },
+    const { buffer, slowdown } = after.config;
+    const own = beat?.parts.filter((part) => part.place === "switch") ?? [];
+    const acts = own.length > 0;
+    const bad = own.some((part) => part.bad);
+    const inside = svg("g", { "data-place": "switch", "data-key": "switch", class: `rs-switch${acts ? " rs-lit" : ""}${bad ? " rs-fault" : ""}`, ...pressable("Switch: show its queues", () => this.onBlock("Switch", null)) },
       svg("rect", { x, y, width: w, height: h, rx: 8, class: "rs-frame" }), text(x + 12, y + 19, "Switch", "rs-title"));
     if (acts) {
       const of = (kind) => beat.notes.find((n) => n.kind === kind);
-      const says = of("packet_dropped") ? `drops ${of("packet_dropped").value}` : of("pause_sent") ? `pauses ${HOSTS[of("pause_sent").host]}` : of("unpause_sent") ? `resumes ${HOSTS[of("unpause_sent").host]}`
+      const says = of("packet_dropped") ? `drops ${own.length > 1 ? `${own.length}×` : of("packet_dropped").value}` : of("pause_sent") ? `pauses ${HOSTS[of("pause_sent").host]}` : of("unpause_sent") ? `resumes ${HOSTS[of("unpause_sent").host]}`
         : of("packet_marked") ? `marks ${of("packet_marked").value}` : of("other_dropped") ? "drops" : "burst";
       inside.append(svg("rect", { x: x + 63, y: y + 5, width: 81, height: 21, rx: 5, class: "rs-pill" }), text(x + 103.5, y + 20, says, "rs-pill-text", "middle"));
     }
@@ -152,10 +235,7 @@ export class Stage {
       if (queued > 0) inside.append(text(x + w / 2, y + h / 2 + 12, `${queued} queued`, "rs-note", "middle"));
       return inside;
     }
-    const levels = [
-      marking.enabled && ["Kmin", marking.low, "rs-mark"], marking.enabled && ["Kmax", marking.high, "rs-mark"],
-      pausing.enabled && ["XON", pausing.go, "rs-stop"], pausing.enabled && ["XOFF", pausing.stop, "rs-stop"],
-    ].filter(Boolean).filter(([, bytes]) => bytes <= buffer).sort((p, q) => p[1] - q[1]);
+    const levels = this.levels();
     const peak = Math.max(...this.states.at(-1).ports.map((p) => p.peak), ...levels.map(([, bytes]) => bytes));
     const scale = Math.min(buffer, peak * 1.1);
     const at = (bytes) => TANK.bottom - Math.min(1, bytes / scale) * (TANK.bottom - TANK.top);
@@ -275,7 +355,11 @@ export class Stage {
     const name = control ? `PFC ${f.frame === "pause" ? "pause" : "resume"}` : packetName(f.packet).split(",")[0];
     const number = control || f.packet.opcode === "congestion_notification" ? "" : ` ${f.packet.psn}`;
     // A name extends away from the host, never over its blocks.
-    const leans = (f.from === 0) === (f.hop === "to_switch");
+    const away = (f.from === 0) === (f.hop === "to_switch");
+    const full = `${name}${number}${ce ? ", CE" : ""}`;
+    // Near the far end there is no room for that, and it turns round.
+    const end = f.hop === "to_switch" ? CABLES.near[1] : CABLES.far[1];
+    const leans = f.hop === "to_switch" && x - wide / 2 + full.length * 6.5 > end ? !away : away;
     const shown = !this.narrow || (this.place === "switch" ? true : Number(this.place) === (f.hop === "to_switch" ? f.from : 1 - f.from));
     return { solid: solid || chosen, node: svg("g", {
       visibility: shown ? "visible" : "hidden",
@@ -283,7 +367,7 @@ export class Stage {
       transform: `translate(${mirror(f.from, x)} ${f.hop === "to_switch" ? CABLES.out : CABLES.in})`,
       ...pressable(`${name}${number && `, PSN${number}`}${ce ? ", marked CE" : ""}${group.length > 1 ? `, and ${group.length - 1} more` : ""}. Show its headers.`, () => this.onPacket(next.f.id)),
     }, svg("title", {}, `${name}${number}`), svg("rect", { x: -wide / 2, y: -13, width: wide, height: 26, rx: 5 }), text(0, 4.5, says, null, "middle"),
-    (named || ce) && text(named ? (leans ? -wide / 2 : wide / 2) : 0, -20, named ? `${name}${number}${ce ? ", CE" : ""}` : "CE", "rs-packet-name", !named ? "middle" : leans ? "start" : "end")) };
+    (named || ce) && text(named ? (leans ? -wide / 2 : wide / 2) : 0, -20, named ? full : "CE", "rs-packet-name", !named ? "middle" : leans ? "start" : "end")) };
   }
 }
 

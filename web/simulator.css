@@ -57,14 +57,31 @@
 .rs-more summary::-webkit-details-marker { display: none; }
 .rs-more > div { position: absolute; right: 0; top: 38px; z-index: 2; display: grid; gap: 10px; width: 230px; padding: 12px; background: var(--page); border: 1px solid var(--edge); border-radius: 6px; }
 .rs-more label { display: flex; justify-content: space-between; align-items: center; }
-.rs-dialog { width: min(1040px, calc(100vw - 32px)); padding: 16px 20px; color: var(--text); background: var(--page); border: 1px solid var(--edge); border-radius: 8px; }
+
+/* The guide */
+.rs-dialog { width: min(1080px, calc(100vw - 24px)); height: min(820px, calc(100dvh - 24px)); padding: 0; color: var(--text); background: var(--page); border: 1px solid var(--edge); border-radius: 8px; overflow: hidden; }
+.rs-dialog[open] { display: flex; flex-direction: column; }
 .rs-dialog::backdrop { background: rgb(15 23 42 / 45%); }
-.rs-dialog form { float: right; }
-.rs-dialog > div { columns: 2 340px; column-gap: 32px; }
-.rs-dialog section { break-inside: avoid; margin-bottom: 14px; }
-.rs-dialog dl { margin: 4px 0; }
-.rs-dialog dt { color: var(--ink); }
-.rs-dialog dd { margin: 0 0 4px; }
+.rs-guide-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 10px 16px; border-bottom: 1px solid var(--line); }
+.rs-guide-head .rs-tabs { height: auto; padding: 0; justify-content: flex-start; flex-wrap: wrap; }
+.rs-guide { flex: 1; min-height: 0; overflow: auto; padding: 14px 20px 20px; }
+.rs .rs-guide:focus-visible { outline-offset: -3px; }
+.rs-guide p { margin: 0 0 8px; max-width: 84ch; }
+.rs-guide section { margin-bottom: 18px; }
+.rs-guide h4 { justify-content: flex-start; font-size: 16px; margin-bottom: 6px; }
+.rs-guide dl { display: grid; grid-template-columns: minmax(150px, 230px) minmax(0, 76ch); gap: 8px 20px; margin: 0; }
+.rs-guide :is(dt, code) { color: var(--ink); font-weight: 700; }
+.rs-guide dd { margin: 0; }
+.rs-boxes dl { grid-template-columns: 130px minmax(0, 84ch); gap: 4px 20px; }
+.rs-entry { display: grid; grid-template-columns: 54px 250px minmax(0, 1fr); gap: 4px 12px; align-items: baseline; padding: 4px 0; border-top: 1px solid var(--line); }
+.rs .rs-entry button { height: 26px; padding: 0 10px; }
+.rs-guide code { font: inherit; font-weight: 700; background: none; padding: 0; white-space: pre-wrap; }
+.rs-entry small { display: block; font-size: 13px; color: var(--mute); }
+.rs-key-list { columns: 2 400px; column-gap: 32px; }
+.rs-key-list section { break-inside: avoid; }
+.rs-sample { display: grid; grid-template-columns: 84px minmax(0, 1fr); gap: 14px; align-items: center; padding: 3px 0; }
+.rs-sample .rs-tabs { height: 36px; padding: 5px 2px 0; justify-content: flex-start; }
+.rs-sample svg { display: block; }
 
 /* The sentence for this step, above the place it is about. */
 .rs-caption { margin: 2px 0 0; padding: 0 12px; width: min(720px, 100%); min-height: 50px; border-left: 4px solid var(--hue); color: var(--ink); font-size: 17px; line-height: 25px; }
@@ -83,6 +100,12 @@
 .rs .rs-block.rs-host { --hue: var(--host); --tint: var(--host-tint); --rest: var(--host-rest); }
 .rs .rs-block.rs-fault { --hue: var(--bad); --tint: var(--bad-tint); }
 .rs-box { fill: var(--page); stroke: var(--line); }
+.rs svg .rs-name { fill: var(--text); }
+.rs svg .rs-rest { fill: var(--mute); }
+.rs-meter { fill: var(--line); }
+.rs-full { fill: var(--edge); }
+.rs-lit .rs-full { fill: var(--hue); }
+.rs-peak .rs-full { animation: rs-on 0.2s var(--end) forwards; }
 .rs-edge { stroke: var(--rest); stroke-width: 3; stroke-linecap: round; }
 .rs-block:hover .rs-box { stroke: var(--edge); }
 .rs-block:focus-visible, .rs-packet:focus-visible, .rs-switch:focus-visible { outline-offset: 1px; }
@@ -103,7 +126,7 @@
 @keyframes rs-trace { from { stroke-dashoffset: 1; } to { stroke-dashoffset: 0; } }
 .rs .rs-still * { animation: none !important; }
 .rs .rs-still .rs-peak .rs-box { fill: var(--hue); stroke: var(--hue); stroke-width: 4; }
-.rs .rs-still .rs-peak :is(.rs-name, .rs-value, .rs-old) { fill: var(--on); }
+.rs .rs-still .rs-peak :is(.rs-name, .rs-value, .rs-old, .rs-full) { fill: var(--on); }
 .rs-arrow { fill: none; stroke: var(--path); stroke-width: 2; stroke-dasharray: 1; animation: rs-appear 1ms var(--at) backwards, rs-trace 0.2s var(--at) backwards; }
 .rs-tip-rest { fill: var(--edge); }
 .rs-tip-lit { fill: var(--path); }
@@ -139,7 +162,17 @@
 .rs svg .rs-packet .rs-packet-name, .rs svg .rs-packet.rs-solid .rs-packet-name { fill: var(--ink); font-size: 12px; font-weight: 400; }
 .rs-places { display: none; }
 
+/* What the queues and rates have done so far, above the switch. */
+.rs-history { cursor: pointer; }
+.rs-hit { fill: transparent; }
+.rs-history:hover .rs-hit { fill: var(--soft); }
+.rs-held { fill: var(--bad); opacity: 0.14; }
+.rs svg .rs-figure { fill: var(--ink); font-weight: 700; }
+.rs-history .rs-level-name { font-size: 11px; }
+
 /* The program */
+.rs-program-head { display: flex; justify-content: space-between; align-items: center; height: 34px; margin-bottom: 6px; }
+.rs .rs-program-head button { height: 28px; padding: 0 10px; }
 .rs-program { display: flex; flex-direction: column; min-height: 0; }
 .rs-code { display: flex; flex: 1; min-height: 0; overflow: hidden; border: 1px solid var(--line); border-radius: 6px; background: var(--soft); line-height: 20px; }
 .rs-gutter { flex: none; padding: 6px 6px 6px 10px; text-align: right; white-space: pre; color: var(--mute); }
@@ -237,4 +270,8 @@
   .rs-layout { flex-direction: column; }
   .rs-body { overflow-x: auto; }
   .rs-code { height: 260px; flex: none; }
+  .rs-guide dl { grid-template-columns: 1fr; gap: 2px; }
+  .rs-guide dd { margin-bottom: 8px; }
+  .rs-entry { grid-template-columns: 54px minmax(0, 1fr); }
+  .rs-entry > span { grid-column: 2; }
 }

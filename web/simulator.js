@@ -6,10 +6,12 @@
 
 import { el, refill } from "./elements.js";
 import { Engine } from "./engine.js";
+import { guide } from "./guide.js";
+import { addStatement } from "./language.js";
 import { PANELS } from "./panels.js";
 import { Stage } from "./stage.js";
-import { beatsOf, missing } from "./story.js";
-import { HOSTS, isBad, LEFT_OUT, STATEMENTS } from "./words.js";
+import { beatsOf, missing, tally } from "./story.js";
+import { HOSTS, isBad } from "./words.js";
 
 const TEMPOS = { Slow: 1.8, Normal: 1, Fast: 0.4 };
 const HOLD_MS = 800;
@@ -34,6 +36,7 @@ export async function mount(root, { base, examples }) {
   let faultsSeen = new Set();
   let tempo = TEMPOS.Normal;
   let everything = false;
+  let every = false;
   let panel = "WQE";
   let host = 0;
   let pinned = false;
@@ -64,15 +67,14 @@ export async function mount(root, { base, examples }) {
   const marks = el("div", { class: "rs-marks", "aria-hidden": "true" });
   const slider = el("input", { type: "range", min: 0, step: 1, "aria-label": "Position in the run", oninput: () => { const to = Number(slider.value); stop(); go(to); } });
   const count = el("output", { class: "rs-count" });
-  const dialog = (name, groups) => el("dialog", { class: "rs-dialog", "aria-label": name },
-    el("form", { method: "dialog" }, el("button", {}, "Close")), el("h3", {}, name),
-    el("div", {}, groups.map(([group, list]) => el("section", {}, group && el("h4", {}, group), el("dl", {}, list.map(([term, text]) => [el("dt", {}, term), el("dd", {}, text)]))))));
-  const statements = dialog("All statements", STATEMENTS);
-  const leftOut = dialog("What this model leaves out", LEFT_OUT.map((item) => [null, [item]]));
-  const more = el("details", { class: "rs-more" }, el("summary", { title: "Speed, all blocks, the language" }, "More"), el("div", {},
+  const help = guide(engine.record("", [])[0].config, add);
+  const ask = (tab) => { stop(); more.open = false; help.open(tab); };
+  const guideButton = button("Guide", "How to use this, every statement, and what the picture means (question mark)", () => ask("start"));
+  const toggle = (name, change) => el("label", {}, name, el("input", { type: "checkbox", onchange: (e) => { stop(); change(e.target.checked); } }));
+  const more = el("details", { class: "rs-more" }, el("summary", { title: "Speed, and how much to show" }, "View"), el("div", {},
     el("label", {}, "Speed", el("select", { onchange: (e) => { tempo = TEMPOS[e.target.value]; } }, Object.keys(TEMPOS).map((name) => el("option", { selected: name === "Normal" }, name)))),
-    el("label", {}, "Show every block", el("input", { type: "checkbox", onchange: (e) => { everything = e.target.checked; stop(); stage.open(states, beats, everything); go(at); } })),
-    [statements, leftOut].map((d) => button(d.getAttribute("aria-label"), null, () => { more.open = false; d.showModal(); }))));
+    toggle("Show every block", (yes) => { everything = yes; stage.open(states, beats, everything); go(at); }),
+    toggle("A step for every packet", (yes) => { every = yes; rerun(states[beats[at - 1]?.to ?? 0]); })));
 
   const caption = el("p", { class: "rs-caption", "aria-live": "polite" });
   const stage = new Stage({
@@ -92,20 +94,21 @@ export async function mount(root, { base, examples }) {
 
   root.classList.add("rs");
   root.replaceChildren(
-    el("div", { class: "rs-bar" }, chooser, el("div", { class: "rs-moves" }, backButton, stepButton, jumpButton, runButton), el("div", { class: "rs-time" }, marks, slider), count, more),
+    el("div", { class: "rs-bar" }, chooser, el("div", { class: "rs-moves" }, backButton, stepButton, jumpButton, runButton), el("div", { class: "rs-time" }, marks, slider), count, guideButton, more),
     el("div", { class: "rs-says" }, caption),
     el("div", { class: "rs-drawing" }, el("div", { class: "rs-places", role: "group", "aria-label": "Place" }, places.map(([, b]) => b)), stage.root),
-    el("div", { class: "rs-program" }, el("div", { class: "rs-code" }, gutter, el("div", { class: "rs-text" }, marker, editor)), problem),
+    el("div", { class: "rs-program" }, el("div", { class: "rs-program-head" }, el("h4", {}, "Program"), button("Add a line", "Choose from every statement and setting", () => ask("statements"))), el("div", { class: "rs-code" }, gutter, el("div", { class: "rs-text" }, marker, editor)), problem),
     el("div", { class: "rs-state" }, el("div", { class: "rs-tabs" }, el("span", { role: "group", "aria-label": "State" }, tabs), el("span", {}, unpinButton, hostChoice)), body),
-    statements, leftOut);
+    help.root);
   editor.addEventListener("scroll", placeMarker);
   narrow.addEventListener("change", look);
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape" && more.open) { more.open = false; more.firstChild.focus(); }
     if (e.target !== document.body && !root.contains(e.target)) return;
-    if (document.querySelector("dialog[open]") || e.target === editor || e.target.tagName === "SELECT" || e.altKey || e.ctrlKey || e.metaKey) return;
+    if (help.root.open || e.target === editor || e.target.tagName === "SELECT" || e.altKey || e.ctrlKey || e.metaKey) return;
     if (e.key === "ArrowRight") { e.preventDefault(); stepButton.click(); }
     if (e.key === "ArrowLeft") { e.preventDefault(); backButton.click(); }
+    if (e.key === "?") { e.preventDefault(); ask("start"); }
   });
   document.addEventListener("pointerdown", (e) => { if (!more.contains(e.target)) more.open = false; });
 
@@ -124,6 +127,19 @@ export async function mount(root, { base, examples }) {
     typing = setTimeout(load, 150);
   }
 
+  /** Puts a statement from the guide into the program, as if it were typed. */
+  function add(statement) {
+    const { text, line } = addStatement(editor.value, statement);
+    editor.focus();
+    editor.select();
+    // Unlike setting the value, this can be undone by the reader.
+    if (!document.execCommand("insertText", false, text)) editor.value = text;
+    load();
+    const start = text.split("\n").slice(0, line).join("\n").length + (line > 0 ? 1 : 0);
+    editor.setSelectionRange(start, text.indexOf("\n", start) < 0 ? text.length : text.indexOf("\n", start));
+    editor.scrollTop = Math.max(0, line - 4) * parseFloat(getComputedStyle(editor).lineHeight);
+  }
+
   function load() {
     clearTimeout(typing);
     stop();
@@ -137,13 +153,22 @@ export async function mount(root, { base, examples }) {
 
   function record() {
     states = engine.record(editor.value, losses);
-    beats = beatsOf(states, editor.value);
+    tally(states);
+    beats = beatsOf(states, editor.value, every);
     stage.open(states, beats, everything);
     faultsSeen = new Set();
     slider.max = beats.length;
     slider.disabled = beats.length === 0;
     // Past a few dozen beats only the ones of note are drawn.
     marks.replaceChildren(...beats.map((beat, i) => (beat.key || beats.length <= 40) && el("i", { class: `${beat.bad ? "rs-fault" : ""}${beat.key ? " rs-key" : ""}`, style: `left:${((i + 1) / beats.length) * 100}%` })).filter(Boolean));
+  }
+
+  /** Tells the run again, and returns to the same moment of it. */
+  function rerun(state) {
+    record();
+    const same = states.findIndex((s) => s.steps === state.steps && s.losses === state.losses);
+    at = -1;
+    go(same <= 0 ? 0 : beats.findIndex((beat) => beat.to >= same) + 1);
   }
 
   /** Index of the next beat of note, or of the last one. */
@@ -166,11 +191,9 @@ export async function mount(root, { base, examples }) {
   /** Undoes the loss that the current beat tells of. */
   function restore() {
     stop();
-    losses = losses.slice(0, states[beats[at - 1].to].losses - 1);
-    const to = at - 1;
-    record();
-    at = -1;
-    go(to);
+    const before = states[beats[at - 1].from];
+    losses = losses.slice(0, before.losses);
+    rerun(before);
     stepButton.focus();
   }
 
@@ -208,13 +231,13 @@ export async function mount(root, { base, examples }) {
     playing = played;
     // The news waits until the drawing has told it.
     if (played) renderState({ quiet: true });
-    const left = beat?.notes.find((n) => ["packet_sent", "packet_resent"].includes(n.kind))?.flight ?? beat?.notes.find((n) => ["pause_sent", "unpause_sent"].includes(n.kind))?.flight;
+    const left = beat?.notes.findLast((n) => ["packet_sent", "packet_resent"].includes(n.kind))?.flight ?? beat?.notes.find((n) => ["pause_sent", "unpause_sent"].includes(n.kind))?.flight;
     const leaving = after.wire.some((f) => f.id === left && f.hop !== "in_switch") ? left : null;
     if (played) {
       const ticks = after.now - before.now;
       if (ticks > 0 && before.wire.length > 0) {
         stage.draw(at, { resting: true, still: true });
-        const arriving = beat.notes.find((n) => ["packet_arrived", "pause_arrived", "unpause_arrived"].includes(n.kind))?.flight;
+        const arriving = beat.notes.findLast((n) => ["packet_arrived", "pause_arrived", "unpause_arrived"].includes(n.kind))?.flight;
         await travel(beat, before, ticks, arriving, mine);
         if (mine !== generation) return false;
       }
@@ -238,7 +261,7 @@ export async function mount(root, { base, examples }) {
 
   /** Moves the packets through the time that passes before a beat acts. */
   function travel(beat, before, ticks, arriving, mine) {
-    const length = Math.min(900, 250 + ticks * 35) * tempo;
+    const length = Math.min(beat.parts.length > 1 ? 2400 : 900, 250 + ticks * 35) * tempo;
     const start = performance.now();
     let index = beat.from;
     return new Promise((resolve) => {
@@ -246,7 +269,9 @@ export async function mount(root, { base, examples }) {
         const done = Math.max(0, (time - start) / length);
         if (mine !== generation || done >= 1) return resolve();
         const now = before.now + done * ticks;
+        const drawn = index;
         while (index < beat.to && states[index + 1].now <= now) index += 1;
+        if (index !== drawn) stage.drawMiddle(index);
         stage.drawWire(states[index].wire, now, arriving);
         requestAnimationFrame(frame);
       };
@@ -324,9 +349,9 @@ export async function mount(root, { base, examples }) {
   function renderCaption(beat, after) {
     const last = at === beats.length;
     const broken = last && ["invalid", "stuck", "stopped"].includes(after.status);
-    caption.className = `rs-caption rs-at-${beat ? (beat.place === "switch" ? "switch" : HOSTS[beat.place]) : "a"}${beat?.bad || beat?.byHand || broken ? " rs-fault" : ""}`;
+    caption.className = `rs-caption rs-at-${beat ? (beat.place === "switch" || beat.parts.some((part) => part.place !== beat.place) ? "switch" : HOSTS[beat.place]) : "a"}${beat?.bad || beat?.byHand || broken ? " rs-fault" : ""}`;
     const end = broken ? ` Line ${after.line}: ${after.message}.` : last && after.status === "running" ? " The run is longer than this page follows." : "";
-    caption.textContent = ((beat?.text ?? (broken ? "" : beats.length === 0 ? "Write a program below, or choose an example." : "Press Step to begin. Each step is one thing that one place does.")) + end).trim();
+    caption.textContent = ((beat?.text ?? (broken ? "" : beats.length === 0 ? "Write a program below, or choose an example." : "Press Step to begin, or Guide to see how this works.")) + end).trim();
   }
 
   function renderProgram(state) {
@@ -373,7 +398,7 @@ export async function mount(root, { base, examples }) {
     const tanks = stage.tanks;
     const reads = states.at(-1).hosts.some((s) => s.counters.notifications_sent > 0);
     const notified = reads ? [0, 1].find((h) => states.at(-1).hosts[h].limiter.cuts > 0) ?? from : from;
-    const sent = beat?.notes.find((n) => ["packet_sent", "packet_resent", "pause_sent", "unpause_sent"].includes(n.kind))?.flight;
+    const sent = beat?.notes.findLast((n) => ["packet_sent", "packet_resent", "pause_sent", "unpause_sent"].includes(n.kind))?.flight;
     // What a list may fill below the PSN strip, at 21 pixels a row.
     const room = narrow.matches ? 0 : body.parentElement.clientHeight - 136;
     refill(body, ...PANELS[panel].draw({

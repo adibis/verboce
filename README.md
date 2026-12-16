@@ -21,6 +21,10 @@ backwards, and every structure that event touched can be inspected. The
 statements are listed in [docs/language.md](docs/language.md), and
 [examples](examples) holds programs to start from.
 
+On the page, Guide explains the controls and the picture and adds any
+statement to the program. A long run tells its routine packets together;
+View gives each a step of its own.
+
 ## What it models
 
 - SEND, RDMA WRITE, WRITE with immediate and RDMA READ, split into packets

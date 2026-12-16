@@ -8,7 +8,7 @@ import { readdir, readFile } from "node:fs/promises";
 import { Engine } from "../web/engine.js";
 import { addStatement, STATEMENTS } from "../web/language.js";
 import { PANELS } from "../web/panels.js";
-import { beatsOf, BLOCK_VALUES, missing } from "../web/story.js";
+import { beatsOf, BLOCK_RESTS, BLOCK_VALUES, MAX_TEXT, missing, tally } from "../web/story.js";
 import { isBad, NOTES } from "../web/words.js";
 
 // The panels build elements. Nothing here looks at them.
@@ -51,22 +51,31 @@ const programs = {
 for (const file of await readdir(new URL("../examples/", import.meta.url))) programs[file] = await readFile(new URL(`../examples/${file}`, import.meta.url), "utf8");
 
 const told = new Set();
-function check(name, source, losses = []) {
+function check(name, source, losses = [], every = false) {
   const states = engine.record(source, losses);
-  const beats = beatsOf(states, source);
+  tally(states);
+  const beats = beatsOf(states, source, every);
+  for (const state of states) for (const h of [0, 1]) for (const [id, rest] of Object.entries(BLOCK_RESTS)) {
+    const [says, share = 0] = rest(state, h);
+    assert.doesNotMatch(says, /undefined|null|NaN/, `${name}: ${id}`);
+    assert.ok(says.length <= 16, `${name}: ${id} says ${says}, more than fits`);
+    assert.ok(share >= 0 && share <= 1, `${name}: ${id} is ${share} full`);
+  }
   let end = 0;
   beats.forEach((beat, i) => {
     const where = `${name}, beat ${i + 1}: ${beat.text}`;
     assert.equal(beat.from, end, `${where}: starts where the one before ended`);
     end = beat.to;
-    assert.ok(beat.text.length > 0 && beat.text.length <= 158, `${where}: fits two lines`);
+    assert.ok(beat.text.length > 0 && beat.text.length <= MAX_TEXT, `${where}: fits two lines`);
     assert.doesNotMatch(beat.text, /undefined|null|NaN/, where);
     assert.equal(beat.bad, beat.notes.some(isBad));
     const find = (...kinds) => beat.notes.findLast((n) => kinds.includes(n.kind));
-    const lit = new Set(beat.walk.stages.flat());
-    if (lit.size > 0) assert.ok(lit.has(beat.walk.peak), `${where}: its main block is one it passes`);
-    for (const id of beat.walk.faults) assert.ok(lit.has(id), `${where}: ${id} is at fault but not lit`);
-    for (const id of lit) assert.doesNotMatch(BLOCK_VALUES[id](states[beat.to], beat.walk.host, find).join(" "), /undefined|null/, `${where}: ${id}`);
+    for (const walk of beat.walks) {
+      const lit = new Set(walk.stages.flat());
+      if (lit.size > 0) assert.ok(lit.has(walk.peak), `${where}: its main block is one it passes`);
+      for (const id of walk.faults) assert.ok(lit.has(id), `${where}: ${id} is at fault but not lit`);
+      for (const id of lit) assert.doesNotMatch(BLOCK_VALUES[id](states[beat.to], walk.host, find).join(" "), /undefined|null/, `${where}: ${id}`);
+    }
     for (const { draw } of Object.values(PANELS)) for (const h of [0, 1]) draw({
       engine, states, before: states[beat.from], after: states[beat.to], beat, h, from: h, to: h, upTo: beat.to,
       lost: missing(beats, i + 1, states), rows: 4, packetId: states[beat.to].wire[0]?.id, view: {}, onLose() {},
@@ -79,6 +88,9 @@ function check(name, source, losses = []) {
 
 for (const [name, source] of Object.entries(programs)) {
   const { states, beats } = check(name, source);
+  const whole = check(name, source, [], true).beats;
+  assert.equal(beats.reduce((sum, beat) => sum + beat.parts.length, 0), whole.length, `${name}: joining beats loses none`);
+  if (name.endsWith(".rnic")) assert.ok(beats.length <= 40, `${name}: ${beats.length} steps are too many for an example`);
   // Lose what is on the wire at a few moments, as a reader would.
   for (const beat of beats.filter((_, i) => i % 7 === 3)) {
     const state = states[beat.to];
@@ -97,10 +109,6 @@ for (const frame of ["pause", "unpause"]) {
   assert.match(beat.text, frame === "pause" ? /PFC pause/ : /PFC resume/);
 }
 
-const carried = ["packet_queued", "packet_forwarded", "other_forwarded", "wait_over"];
-const missed = Object.keys(NOTES).filter((kind) => !told.has(kind) && !carried.includes(kind));
-assert.deepEqual(missed, [], "every kind of event is told by some program above");
-console.log(`${Object.keys(programs).length} programs told, with every kind of event`);
 // The guide's statements against the parser's, their limits and defaults.
 const parser = await readFile(new URL("../src/program.zig", import.meta.url), "utf8");
 const known = ["Setting", "Verb"].flatMap((name) => parser.match(new RegExp(`const ${name} = enum \\{([^}]*)\\}`))[1].split(",").map((word) => word.trim()));
@@ -121,3 +129,7 @@ for (const s of listed) {
   for (const n of [s.low - 1, s.high + 1]) assert.ok(!parses(line(n)), `${line(n)} is past them`);
 }
 
+const carried = ["packet_queued", "packet_forwarded", "other_forwarded", "wait_over"];
+const missed = Object.keys(NOTES).filter((kind) => !told.has(kind) && !carried.includes(kind));
+assert.deepEqual(missed, [], "every kind of event is told by some program above");
+console.log(`${Object.keys(programs).length} programs told, with every kind of event`);

@@ -123,38 +123,23 @@ export const LEFT_OUT = [
   ["Not here at all", "More than one connection, setting a connection up, atomics, context caches, PCIe and address translation."],
 ];
 
-export const STATEMENTS = [
-  ["Memory", [
-    ["reg a.src 4096 write read", "Register memory. write and read are what the peer may do"],
-    ["reg a.src 4096 readonly", "Not even its own host's NIC may write there"],
-    ["reg a.src 4096 pd 2", "Register in a protection domain the connection is not in"],
-    ["fill a.src count", "Fill with 0, 1, 2, … or with one byte"],
-    ["dereg b.dst", "Withdraw a registration"],
-  ]],
-  ["Work", [
-    ["write a.src b.dst 4096", "RDMA WRITE"],
-    ["write_imm a.src b.dst 4096 7", "RDMA WRITE with immediate"],
-    ["read a.dst b.src 4096", "RDMA READ, local region first"],
-    ["send a.src 4096", "SEND"],
-    ["recv b.inbox 4096", "Post a receive"],
-    ["… fence, … unsignaled", "Words that may end any of these but recv"],
-    ["poll a 2", "Wait for two completions"],
-    ["wait 50", "Let time pass"],
-  ]],
-  ["Faults and load", [
-    ["drop a 2", "Lose the second packet a sends from here on"],
-    ["dup a 2", "Deliver it twice"],
-    ["delay a 2 500", "Deliver it 500 ticks late"],
-    ["burst b 12", "Other hosts send b twelve packets at once"],
-  ]],
-  ["Settings, before everything else", [
-    ["mtu, latency, replay, cq, psn", "Sizes and the first PSN"],
-    ["timeout, retry, rnr_retry, rnr_delay", "Retry timers and counters"],
-    ["slow b 4", "The switch's port towards b is four times slower"],
-    ["buffer 48k", "Room in the switch for each host"],
-    ["pfc 16k 8k, pfc off", "XOFF and XON"],
-    ["ecn 4k 12k 50, ecn off", "Kmin, Kmax and Pmax in percent"],
-    ["dcqcn off", "No notifications and no rate control"],
-    ["cnp, rate_timer, rate_bytes", "DCQCN intervals"],
-  ]],
-];
+// The blocks of the drawing: name, what each does, and what its second line
+// says between steps.
+export const BOXES = {
+  sq: ["Send Q", "requests that software has posted", "requests not yet finished"],
+  cq: ["Completion Q", "results waiting for software to poll them", "entries used, and the size of the queue"],
+  rq: ["Receive Q", "buffers posted for SENDs and immediates", "buffers still free"],
+  memory: ["Memory", "the host's registered buffers", "bytes registered"],
+  fetch: ["WQE Fetch", "takes the next request from the send queue", "the request in hand, and how many of its packets are built"],
+  limiter: ["Rate Limiter", "holds packets back to the rate DCQCN allows", "share of the line rate"],
+  build: ["Packet Build", "adds the headers and hands the packet to the port", "the next PSN to send, or paused"],
+  keys: ["MR / Key Table", "checks each access against its region", "keys that are valid"],
+  dma: ["DMA Engine", "moves data between host memory and the NIC", "bytes moved so far, both ways"],
+  replay: ["Replay / Retry", "remembers packets until they are acknowledged", "entries used, and the size of the buffer"],
+  cqe: ["CQE Gen", "writes a completion when a request ends", "completions written"],
+  psn: ["PSN Check", "accepts only the next packet in order", "the PSN it waits for"],
+  parse: ["RX Parser", "reads the headers of each arriving packet", "the last packet that arrived"],
+  context: ["QP Context", "the state of the connection at this host", "RTS, ready to send, or ERROR"],
+  respond: ["Response Gen", "makes ACKs, NAKs and READ data", "the last answer sent"],
+  cnp: ["CNP Gen", "answers CE marks with a notification", "notifications sent"],
+};
