@@ -228,3 +228,42 @@ test "a READ into an address outside memory fails cleanly" {
     try h.settle();
     try h.expectStatus(0, &.{.local_protection_error});
 }
+
+test "a fenced request waits for the READ before it, and a plain one does not" {
+    for ([_]bool{ false, true }) |fence| {
+        const h = try Harness.create(.{}, 4096);
+        defer h.destroy();
+        try h.post(.read, 0, 1024);
+        try h.postWith(.write, 1024, 1024, .{ .fence = fence });
+        h.sim.run(h.sim.next().?);
+        try expectEqual(fence, rnic.requester.stall(&h.sim, 0) == .fenced);
+        try h.settle();
+        try h.expectStatus(0, &.{ .success, .success });
+    }
+}
+
+test "an unsignaled request reports only its failure" {
+    const h = try Harness.create(.{}, 4096);
+    defer h.destroy();
+    try h.postWith(.write, 0, 1024, .{ .signaled = false });
+    try h.post(.write, 1024, 1024);
+    try h.settle();
+    const entry = h.sim.hosts[0].completions.pop().?;
+    try expectEqual(2, entry.work_id);
+    h.sim.hosts[1].memory.deregister(h.b.key);
+    try h.postWith(.write, 0, 1024, .{ .signaled = false });
+    try h.settle();
+    try h.expectStatus(0, &.{.remote_access_error});
+}
+
+test "a completion's owner bit flips when the queue wraps" {
+    const h = try Harness.create(.{ .completions = 2 }, 4096);
+    defer h.destroy();
+    for ([_]u1{ 0, 0, 1, 1, 0 }, 0..) |owner, index| {
+        try h.post(.write, 0, 8);
+        try h.settle();
+        const entry = h.sim.hosts[0].completions.pop().?;
+        try expectEqual(owner, entry.owner);
+        try expectEqual(@as(u32, @intCast(index)), entry.index);
+    }
+}

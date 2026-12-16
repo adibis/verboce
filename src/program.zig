@@ -24,7 +24,7 @@ pub const Name = struct {
 pub const Place = struct { name: u32, offset: u32 = 0 };
 
 pub const Action = union(enum) {
-    register: struct { name: u32, access: memory.Access },
+    register: struct { name: u32, access: memory.Access, domain: u32 },
     deregister: Place,
     fill: struct { place: Place, pattern: union(enum) { byte: u8, count } },
     post: struct {
@@ -33,6 +33,8 @@ pub const Action = union(enum) {
         remote: ?Place = null,
         len: u32,
         immediate: u32 = 0,
+        signaled: bool = true,
+        fence: bool = false,
     },
     receive: struct { place: Place, len: u32 },
     poll: struct { host: u1, count: u32 },
@@ -132,12 +134,16 @@ pub const Program = struct {
         if (self.name_count == max_names) return r.fail("too many regions");
         const len = try r.number(1, memory.size);
         var access: memory.Access = .{};
-        while (r.words.next()) |word| {
-            if (std.mem.eql(u8, word, "write")) access.remote_write = true else if (std.mem.eql(u8, word, "read")) access.remote_read = true else return r.fail("the peer's permissions are write and read");
+        var domain: u32 = memory.pair_domain;
+        while (r.more()) {
+            if (r.take("write")) access.remote_write = true else if (r.take("read")) access.remote_read = true else if (r.take("readonly")) access.local_write = false else if (r.take("pd")) {
+                domain = try r.number(1, 9);
+            } else return r.fail("expected write, read, readonly or pd");
         }
+        if (access.remote_write and !access.local_write) return r.fail("the peer cannot be given a write its own host does not have");
         self.names[self.name_count] = .{ .host = owner, .text = text, .len = len };
         self.name_count += 1;
-        return .{ .register = .{ .name = self.name_count - 1, .access = access } };
+        return .{ .register = .{ .name = self.name_count - 1, .access = access, .domain = domain } };
     }
 
     fn lookUp(self: *const Program, text: []const u8) ?u32 {
@@ -219,6 +225,7 @@ const Reader = struct {
     /// half the programs anyone will write.
     fn lengthOr(r: *Reader, of: Place) Error!u32 {
         const next = r.words.peek() orelse return r.program.names[of.name].len -| of.offset;
+        if (std.mem.eql(u8, next, "fence") or std.mem.eql(u8, next, "unsignaled")) return r.program.names[of.name].len -| of.offset;
         if (!std.ascii.isDigit(next[0])) return r.fail("expected a length");
         return r.number(0, memory.size);
     }
@@ -230,12 +237,24 @@ const Reader = struct {
             if (r.program.names[far.name].host == r.program.names[local.name].host)
                 return r.fail("the two regions must be on different hosts, the local one first");
         }
+        const len = try r.lengthOr(local);
+        var immediate: u32 = 0;
+        if (operation == .write_imm) if (r.words.peek()) |next| {
+            if (std.ascii.isDigit(next[0])) immediate = try r.number(0, std.math.maxInt(u32));
+        };
+        var signaled = true;
+        var fence = false;
+        while (r.more()) {
+            if (r.take("unsignaled")) signaled = false else if (r.take("fence")) fence = true else break;
+        }
         return .{ .post = .{
             .operation = operation,
             .local = local,
             .remote = remote,
-            .len = try r.lengthOr(local),
-            .immediate = if (operation == .write_imm and r.more()) try r.number(0, std.math.maxInt(u32)) else 0,
+            .len = len,
+            .immediate = immediate,
+            .signaled = signaled,
+            .fence = fence,
         } };
     }
 };

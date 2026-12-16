@@ -52,16 +52,16 @@ fn host(session: *Session, h: u1, j: *Json) Json.Error!void {
     try j.beginArray();
     for (session.program.names[0..session.program.name_count], session.regions[0..session.program.name_count]) |name, region| {
         if (name.host != h or region.len == 0) continue;
-        var now = region;
-        now.valid = it.memory.check(region.key, region.addr, 0, .local) == null;
         try j.write(.{
             .name = name.text,
-            .key = now.key,
-            .addr = now.addr,
-            .len = now.len,
-            .valid = now.valid,
-            .remote_write = now.access.remote_write,
-            .remote_read = now.access.remote_read,
+            .key = region.key,
+            .addr = region.addr,
+            .len = region.len,
+            .domain = region.domain,
+            .valid = it.memory.isRegistered(region.key),
+            .local_write = region.access.local_write,
+            .remote_write = region.access.remote_write,
+            .remote_read = region.access.remote_read,
         });
     }
     try j.endArray();

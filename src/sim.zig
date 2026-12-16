@@ -94,10 +94,12 @@ pub const Sim = struct {
         var posted = work;
         posted.id = h.next_work_id;
         posted.packets = psn.packetsFor(work.len, self.config.mtu);
+        posted.index = h.qp.requester.posted;
         if (h.qp.state == .failed) {
             _ = self.complete(host, .{ .work_id = posted.id, .operation = work.operation, .status = .flushed });
         } else if (!h.qp.requester.work.push(posted)) return error.QueueFull;
         h.next_work_id += 1;
+        h.qp.requester.posted += 1;
         self.trace.add(.{ .kind = .work_posted, .host = host, .value = posted.id, .bytes = work.len });
         return posted.id;
     }
@@ -106,10 +108,12 @@ pub const Sim = struct {
         const h = &self.hosts[host];
         var posted = work;
         posted.id = h.next_work_id;
+        posted.index = h.qp.responder.posted;
         if (h.qp.state == .failed) {
             _ = self.complete(host, .{ .work_id = posted.id, .operation = .recv, .status = .flushed });
         } else if (!h.qp.responder.receives.push(posted)) return error.QueueFull;
         h.next_work_id += 1;
+        h.qp.responder.posted += 1;
         self.trace.add(.{ .kind = .receive_posted, .host = host, .value = posted.id, .bytes = work.len });
         return posted.id;
     }

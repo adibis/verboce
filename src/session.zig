@@ -168,7 +168,7 @@ pub const Session = struct {
         switch (statement.action) {
             .register => |r| {
                 const name = self.program.names[r.name];
-                self.regions[r.name] = self.sim.hosts[name.host].memory.register(name.len, r.access) catch |err|
+                self.regions[r.name] = self.sim.hosts[name.host].memory.register(name.len, r.access, r.domain) catch |err|
                     return self.stop(statement.line, switch (err) {
                         error.KeyTableFull => "this host's key table is full",
                         error.OutOfMemory => "this host has no memory left for that region",
@@ -195,6 +195,8 @@ pub const Session = struct {
                     .remote_addr = if (post.remote) |far| self.address(far) else 0,
                     .remote_key = if (post.remote) |far| self.regions[far.name].key else 0,
                     .immediate = post.immediate,
+                    .signaled = post.signaled,
+                    .fence = post.fence,
                     .packets = 0,
                 }) catch return self.stop(statement.line, "the send queue is full; poll for completions first");
             },

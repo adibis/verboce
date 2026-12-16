@@ -152,11 +152,11 @@ fn deliver(sim: *Sim, host: u1, p: Packet, payload: []const u8) bool {
     }
     if (p.payload_len == 0) return true;
     const addr = in.addr + in.received;
-    const use: memory.Use = if (p.opcode.isSend()) .local else .remote_write;
+    const use: memory.Use = if (p.opcode.isSend()) .local_write else .remote_write;
     if (!checked(sim, host, in.key, addr, p.payload_len, use)) {
         // A bad receive buffer is this host's own mistake, not the sender's.
-        refuse(sim, host, p.psn, if (use == .local) .remote_operation_error else .remote_access_error);
-        sim.failPair(host, .{ .receive = if (use == .local) .local_protection_error else null, .answers = .keep });
+        refuse(sim, host, p.psn, if (use == .local_write) .remote_operation_error else .remote_access_error);
+        sim.failPair(host, .{ .receive = if (use == .local_write) .local_protection_error else null, .answers = .keep });
         return false;
     }
     @memcpy(sim.hosts[host].memory.slice(addr, p.payload_len), payload);
@@ -186,9 +186,9 @@ fn needsReceive(opcode: packet.Opcode) bool {
 }
 
 fn checked(sim: *Sim, host: u1, key: u32, addr: u32, len: u32, use: memory.Use) bool {
-    const bad = sim.hosts[host].memory.check(key, addr, len, use) != null;
-    sim.trace.add(.{ .kind = if (bad) .key_refused else .key_accepted, .host = host, .value = key, .bytes = len });
-    return !bad;
+    const violation = sim.hosts[host].memory.check(key, addr, len, use);
+    sim.trace.add(.{ .kind = if (violation != null) .key_refused else .key_accepted, .host = host, .value = key, .bytes = len, .violation = violation });
+    return violation == null;
 }
 
 fn refuse(sim: *Sim, host: u1, at: psn.Psn, syndrome: packet.Syndrome) void {

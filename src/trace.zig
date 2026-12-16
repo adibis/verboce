@@ -6,6 +6,7 @@
 //! older notes can always be produced again.
 
 const completion = @import("completion.zig");
+const memory = @import("memory.zig");
 const packet = @import("packet.zig");
 const Psn = @import("psn.zig").Psn;
 
@@ -51,6 +52,8 @@ pub const Note = struct {
     syndrome: ?packet.Syndrome = null,
     /// How the work ended, for a completion.
     status: ?completion.Status = null,
+    /// Why a key was refused.
+    violation: ?memory.Violation = null,
     flight: u32 = 0,
 
     pub fn ofPacket(kind: Kind, host: u1, opcode: packet.Opcode, psn: Psn, bytes: u32) Note {

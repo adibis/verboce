@@ -18,8 +18,8 @@ pub const Harness = struct {
         const h = try std.testing.allocator.create(Harness);
         errdefer std.testing.allocator.destroy(h);
         h.sim.reset(config);
-        h.a = try h.sim.hosts[0].memory.register(len, .{ .remote_write = true, .remote_read = true });
-        h.b = try h.sim.hosts[1].memory.register(len, .{ .remote_write = true, .remote_read = true });
+        h.a = try h.sim.hosts[0].memory.register(len, .{ .remote_write = true, .remote_read = true }, 1);
+        h.b = try h.sim.hosts[1].memory.register(len, .{ .remote_write = true, .remote_read = true }, 1);
         // Unlike contents, so that a copy in either direction shows.
         for (h.bytes(0, 0, len), 0..) |*byte, i| byte.* = @truncate(i *% 7 +% i / 256);
         for (h.bytes(1, 0, len), 0..) |*byte, i| byte.* = @truncate(i *% 13 +% i / 256 +% 101);
@@ -37,6 +37,12 @@ pub const Harness = struct {
 
     /// Work from host a, at the same offset in both buffers.
     pub fn post(h: *Harness, operation: rnic.completion.Operation, offset: u32, len: u32) !void {
+        return h.postWith(operation, offset, len, .{});
+    }
+
+    pub const Options = struct { signaled: bool = true, fence: bool = false };
+
+    pub fn postWith(h: *Harness, operation: rnic.completion.Operation, offset: u32, len: u32, options: Options) !void {
         _ = try h.sim.postSend(0, .{
             .id = 0,
             .operation = operation,
@@ -46,6 +52,8 @@ pub const Harness = struct {
             .remote_addr = h.b.addr + offset,
             .remote_key = h.b.key,
             .immediate = 0xCAFE,
+            .signaled = options.signaled,
+            .fence = options.fence,
             .packets = 0,
         });
     }

@@ -18,6 +18,7 @@ pub const Stall = enum {
     receiver_not_ready,
     replay_full,
     too_many_reads,
+    fenced,
     bad_local_buffer,
 };
 
@@ -32,6 +33,7 @@ pub fn stall(sim: *Sim, host: u1) ?Stall {
     }
     if (rq.doomed != null) return .bad_local_buffer;
     const work = unfinishedWork(rq) orelse return .idle;
+    if (work.fence and work.packets_built == 0 and readsWaiting(rq) > 0) return .fenced;
     if (rq.replay.count >= sim.config.replay) return .replay_full;
     if (work.operation == .read and readsWaiting(rq) == queue_pair.max_reads) return .too_many_reads;
     return null;
@@ -51,8 +53,8 @@ pub fn transmit(sim: *Sim, host: u1) void {
     var p = build(work, rq.send_psn, sim.config.mtu);
     const offset = offsetOf(work, rq.send_psn, sim.config.mtu);
     if (p.payload_len > 0) {
-        if (sim.hosts[host].memory.check(work.local_key, work.local_addr + offset, p.payload_len, .local) != null) {
-            sim.trace.add(.{ .kind = .key_refused, .host = host, .value = work.local_key });
+        if (sim.hosts[host].memory.check(work.local_key, work.local_addr + offset, p.payload_len, .local_read)) |violation| {
+            sim.trace.add(.{ .kind = .key_refused, .host = host, .value = work.local_key, .violation = violation });
             rq.doomed = work.id;
             failIfDoomed(sim, host);
             return;
@@ -135,8 +137,8 @@ pub fn onReadResponse(sim: *Sim, host: u1, p: packet.Packet, payload: []const u8
     const addr = work.local_addr + offsetOf(work, p.psn, sim.config.mtu);
     if (payload.len > 0) {
         const memory = &sim.hosts[host].memory;
-        if (memory.check(work.local_key, addr, p.payload_len, .local) != null) {
-            sim.trace.add(.{ .kind = .key_refused, .host = host, .value = work.local_key });
+        if (memory.check(work.local_key, addr, p.payload_len, .local_write)) |violation| {
+            sim.trace.add(.{ .kind = .key_refused, .host = host, .value = work.local_key, .violation = violation });
             return sim.failPair(host, .{ .send = .local_protection_error });
         }
         @memcpy(memory.slice(addr, p.payload_len), payload);
@@ -189,7 +191,7 @@ fn retireOldest(sim: *Sim, host: u1) void {
     const work_end = psn.advance(work.first_psn, work.packets);
     if (work.packets_built != work.packets or entry.end() != work_end) return;
     _ = rq.work.pop();
-    _ = sim.complete(host, .{ .work_id = work.id, .operation = work.operation, .bytes = work.len });
+    if (work.signaled) _ = sim.complete(host, .{ .work_id = work.id, .operation = work.operation, .bytes = work.len });
 }
 
 fn progressed(sim: *Sim, host: u1) void {

@@ -26,6 +26,9 @@ pub const State = enum { ready_to_send, failed };
 
 pub const SendWork = struct {
     id: u32,
+    /// Counts every request posted to this queue. Its place in the ring is
+    /// this, modulo the ring's size.
+    index: u32 = 0,
     operation: completion.Operation,
     local_addr: u32,
     local_key: u32,
@@ -33,6 +36,10 @@ pub const SendWork = struct {
     remote_addr: u32 = 0,
     remote_key: u32 = 0,
     immediate: u32 = 0,
+    /// Whether success is reported. Failure always is.
+    signaled: bool = true,
+    /// Wait for every earlier READ to finish before starting.
+    fence: bool = false,
     /// Sequence numbers are given out when sending starts, not when posted.
     first_psn: Psn = 0,
     packets: u32,
@@ -41,6 +48,7 @@ pub const SendWork = struct {
 
 pub const ReceiveWork = struct {
     id: u32,
+    index: u32 = 0,
     addr: u32,
     key: u32,
     len: u32,
@@ -65,6 +73,7 @@ pub const ReplayEntry = struct {
 pub const Requester = struct {
     work: Ring(SendWork, max_sends) = .{},
     replay: Ring(ReplayEntry, max_replay) = .{},
+    posted: u32 = 0,
     /// Next number to give a packet that has never been sent.
     next_psn: Psn,
     /// Next number to put on the wire. Behind the one above during a resend.
@@ -99,6 +108,7 @@ pub const Answer = union(enum) {
 
 pub const Responder = struct {
     receives: Ring(ReceiveWork, max_receives) = .{},
+    posted: u32 = 0,
     expected_psn: Psn,
     msn: u24 = 0,
     inbound: Inbound = .{},
