@@ -1,29 +1,62 @@
 # rnic-sim
 
 A step-by-step simulator of an RDMA NIC, written in Zig and compiled to
-WebAssembly for [rnic.io](https://rnic.io).
+WebAssembly. It is the companion to [rnic.io](https://rnic.io), a book on how
+such a NIC works inside.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/simulator-dark.png">
+  <img alt="The simulator partway through a paused transfer. Two hosts, each with a NIC drawn as blocks, stand on either side of a switch. A graph above the switch shows its queue rising past XOFF and draining while the sender is paused. Below are the program and the sequence numbers of each side." src="docs/images/simulator-light.png">
+</picture>
 
 Two hosts, a and b, each with one NIC, are joined by a switch and share one
-Reliable Connection. A short program registers memory and posts work:
+Reliable Connection. You write a short program, and the page shows what each
+part of the hardware does with it, one step at a time, forwards or backwards.
+
+## Run it
+
+You need [Zig](https://ziglang.org/download/) at the version in
+[pins.json](pins.json), and Python or any other web server.
+
+```sh
+zig build web
+python3 -m http.server 8000 -d zig-out/web
+```
+
+Then open <http://localhost:8000>. Opening the file directly does not work,
+because browsers refuse to load modules that way.
+
+## Write a program
+
+This one loses the second packet of a transfer and recovers:
 
 ```
-reg  a.src 4096
-reg  b.dst 4096 write
+reg  a.src 4096          # memory for a to send from
+reg  b.dst 4096 write    # memory a may write into
 fill a.src count
 
-drop  a 2
+drop  a 2                # lose the second packet a sends
 write a.src b.dst 4096
-poll  a
+poll  a                  # wait for the completion
 ```
 
-Each step then runs one program line or one hardware event, forwards or
-backwards, and every structure that event touched can be inspected. The
-statements are listed in [docs/language.md](docs/language.md), and
-[examples](examples) holds programs to start from.
+**Add a line** lists every statement with its range and default, and puts the
+one you pick where it belongs. **Guide**, or the `?` key, explains the
+controls and the picture. [docs/language.md](docs/language.md) is the full
+reference.
 
-On the page, Guide explains the controls and the picture and adds any
-statement to the program. A long run tells its routine packets together;
-View gives each a step of its own.
+You can also click a packet on a cable and press **Lose this packet**, without
+changing the program. A long run tells its routine packets together; **View** can give
+each a step of its own.
+
+The page comes with these [examples](examples):
+
+| | |
+|---|---|
+| Moving data | [A WRITE](examples/write.rnic), [a READ that loses data](examples/read.rnic), [a fence](examples/fence.rnic) |
+| Congestion | [ECN and DCQCN](examples/congestion.rnic), [PFC alone](examples/pause.rnic), [neither, so the switch drops](examples/overflow.rnic), [a burst from other hosts](examples/burst.rnic) |
+| Loss and retry | [A lost packet](examples/lost-packet.rnic), [a lost acknowledgement](examples/lost-ack.rnic), [a small replay buffer](examples/small-replay.rnic) |
+| Refusals | [No receive posted](examples/receiver-not-ready.rnic), [a refused key](examples/refused-key.rnic) |
 
 ## What it models
 
@@ -41,11 +74,12 @@ View gives each a step of its own.
   including when its completion queue overflows.
 - Real bytes. Memory on both sides can be read at any step.
 
-## What it does not
+## What it leaves out
 
 This is an architectural model, not any vendor's chip. Times are ticks and
 predict nothing about a real part. There is one connection, already set up,
-and no atomics, context caching, PCIe or address translation. Where hardware may choose, the model takes one simple answer:
+and no atomics, context caching, PCIe or address translation. Where hardware
+may choose, the model takes one simple answer:
 
 - One key serves as both the local and the remote key of a region.
 - Answers leave a port before requests.
@@ -62,10 +96,24 @@ and no atomics, context caching, PCIe or address translation. Where hardware may
   number is carried and shown but not needed for that.
 - A host whose peer has failed is not told; it finds out by its retries.
 
-## Build
+## How it is built
 
-Needs the Zig version in [pins.json](pins.json). Node is used only for the
-smoke test.
+The core in [src](src) is plain Zig. It allocates nothing, calls no operating
+system and draws nothing at random, so a program always runs the same way and
+stepping back is running again with one step fewer. The page in [web](web) is
+JavaScript modules without a framework or a build step. It draws the state the
+core reports as JSON.
+
+| Where | What |
+|---|---|
+| [src/sim.zig](src/sim.zig) | The two hosts, the clock and what happens next |
+| [src/requester.zig](src/requester.zig), [src/responder.zig](src/responder.zig) | The sending and receiving sides of the transport |
+| [src/network_switch.zig](src/network_switch.zig), [src/rate_limiter.zig](src/rate_limiter.zig) | Marking, pausing and dropping; DCQCN |
+| [src/program.zig](src/program.zig), [src/session.zig](src/session.zig) | The language, and running a program in steps |
+| [web/story.js](web/story.js) | Groups a run into steps and puts each into words |
+| [web/stage.js](web/stage.js), [web/panels.js](web/panels.js) | The picture, and the tables below it |
+| [tests](tests) | Unit tests, random runs, and every example told from start to end |
+| [proofs](proofs) | Lean proofs of three pieces of arithmetic |
 
 ```sh
 zig build test    # unit tests
@@ -74,15 +122,33 @@ zig build smoke   # drive that module from Node, alone and through the page's co
 zig build web     # the page, the module and the examples in zig-out/web
 ```
 
-`zig-out/web` is a complete page once it is served over HTTP. To put the
-simulator in another page, copy that directory, load `simulator.css` and call
-`mount(element, { base, examples })` from `simulator.js`, where `base` is the
-address the directory is served from. It fills the height of the window; set
+Only `smoke` needs Node.
+
+## Put it in another page
+
+Copy `zig-out/web`, load its `simulator.css`, and call `mount` from its
+`simulator.js`:
+
+```js
+import { mount } from "/simulator/simulator.js";
+
+await mount(document.getElementById("simulator"), {
+  base: new URL("/simulator/", location.href),
+  examples: [["Moving data", [["write", "One RDMA WRITE"]]]],
+});
+```
+
+`base` is the address the copy is served from, ending in a slash. `examples`
+is what the menu offers: groups of file names, without `.rnic`, and titles.
+The first one is opened. The simulator fills the height of the window; set
 `--rs-height` on the element to give it less.
 
-Run `scripts/precommit-check.sh staged` before a commit; CI runs the same
-checks.
+## Contributing
+
+Reports of anything the model gets wrong are especially welcome. See
+[CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## License
 
-MIT
+[MIT](LICENSE). The font in [web/fonts](web/fonts), Iosevka, is under the
+[SIL Open Font License](web/fonts/OFL.txt).
