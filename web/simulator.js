@@ -7,8 +7,8 @@
 import { el, refill } from "./elements.js";
 import { Engine } from "./engine.js";
 import { guide } from "./guide.js";
-import { addStatement } from "./language.js";
-import { PANELS } from "./panels.js";
+import { addStatement, change } from "./language.js";
+import { PANELS, results } from "./panels.js";
 import { Stage } from "./stage.js";
 import { beatsOf, missing, tally } from "./story.js";
 import { HOSTS, isBad } from "./words.js";
@@ -27,13 +27,14 @@ const title = (name) => PANELS[name].name ?? name;
 /**
  * Puts the simulator in an element.
  * @param base address its files are served from, ending in a slash
- * @param examples what the menu offers: [group, [[file, title], ...]]
  * @param start the example to open, or else the first
  * @param onChoose called with a file chosen from the menu, in place of opening it here
  * @param home address of a page that lists the examples
  */
-export async function mount(root, { base, examples, start = examples[0][1][0][0], onChoose, home }) {
-  const engine = await Engine.open(new URL("verboce.wasm", base));
+export async function mount(root, { base, start, onChoose, home }) {
+  const [engine, groups] = await Promise.all([Engine.open(new URL("verboce.wasm", base)), fetch(new URL("examples/examples.json", base)).then((r) => r.json())]);
+  const examples = new Map(groups.flatMap((group) => group.examples).map((example) => [example.file, example]));
+  start ??= [...examples.keys()][0];
   const reduced = matchMedia("(prefers-reduced-motion: reduce)");
   const narrow = matchMedia("(max-width: 899px)");
   let states = [];
@@ -45,7 +46,10 @@ export async function mount(root, { base, examples, start = examples[0][1][0][0]
   let tempo = TEMPOS.Normal;
   let everything = false;
   let every = false;
-  let panel = "WQE";
+  let note = null;
+  // The example as it was written, to compare a changed one with.
+  let original = null;
+  let panel = "About";
   let host = 0;
   let pinned = false;
   let chosen = null;
@@ -72,7 +76,7 @@ export async function mount(root, { base, examples, start = examples[0][1][0][0]
     chooser.value = start;
     onChoose(file);
   } },
-    examples.map(([group, list]) => el("optgroup", { label: group }, list.map(([file, name]) => el("option", { value: file }, name)))));
+    groups.map((group) => el("optgroup", { label: group.name }, group.examples.map((example) => el("option", { value: example.file }, example.title)))));
   const backButton = button("Back", "One step back (left arrow)", move(() => { stop(); go(at - 1); }));
   const stepButton = button("Step", "One step forward (right arrow)", move(() => step(at + 1)), "rs-strong");
   const jumpButton = button("Jump", "On to the next fault, mark, rate change or completion", move(() => step(next() + 1)));
@@ -109,7 +113,7 @@ export async function mount(root, { base, examples, start = examples[0][1][0][0]
   root.replaceChildren(
     el("div", { class: "rs-bar" }, home ? el("a", { class: "rs-home", href: home }, "All examples") : null, chooser, el("div", { class: "rs-moves" }, backButton, stepButton, jumpButton, runButton), el("div", { class: "rs-time" }, marks, slider), count, guideButton, more),
     el("div", { class: "rs-says" }, caption),
-    el("div", { class: "rs-drawing" }, el("div", { class: "rs-places", role: "group", "aria-label": "Place" }, places.map(([, b]) => b)), stage.root),
+    el("div", { class: "rs-drawing" }, el("div", { class: "rs-places", role: "group", "aria-label": "Place" }, places.map(([, b]) => b)), stage.strip, stage.root),
     el("div", { class: "rs-program" }, el("div", { class: "rs-program-head" }, el("h4", {}, "Program"), button("Add a line", "Choose from every statement and setting", () => ask("statements"))), el("div", { class: "rs-code" }, gutter, el("div", { class: "rs-text" }, marker, editor)), problem),
     el("div", { class: "rs-state" }, el("div", { class: "rs-tabs" }, el("span", { role: "group", "aria-label": "State" }, tabs), el("span", {}, unpinButton, hostChoice)), body),
     help.root);
@@ -129,6 +133,8 @@ export async function mount(root, { base, examples, start = examples[0][1][0][0]
     const response = await fetch(new URL(`examples/${file}.roce`, base));
     if (!response.ok) { problem.textContent = "That example could not be downloaded."; return; }
     editor.value = (await response.text()).trimEnd();
+    note = examples.get(file);
+    original = { source: editor.value };
     editor.scrollTop = 0;
     load();
   }
@@ -140,13 +146,27 @@ export async function mount(root, { base, examples, start = examples[0][1][0][0]
     typing = setTimeout(load, 150);
   }
 
+  /** Makes a suggested change to the example as it was written, so that one
+      suggestion does not pile up on another. */
+  function attempt(suggestion) {
+    replace(suggestion ? change(original.source, suggestion) : original.source);
+    load();
+  }
+
+  /** Unlike setting the value, this can be undone by the reader. */
+  function replace(text) {
+    editor.focus({ preventScroll: true });
+    editor.select();
+    if (!document.execCommand("insertText", false, text)) editor.value = text;
+    editor.setSelectionRange(0, 0);
+    editor.blur();
+  }
+
   /** Puts a statement from the guide into the program, as if it were typed. */
   function add(statement) {
     const { text, line } = addStatement(editor.value, statement);
+    replace(text);
     editor.focus();
-    editor.select();
-    // Unlike setting the value, this can be undone by the reader.
-    if (!document.execCommand("insertText", false, text)) editor.value = text;
     load();
     const start = text.split("\n").slice(0, line).join("\n").length + (line > 0 ? 1 : 0);
     editor.setSelectionRange(start, text.indexOf("\n", start) < 0 ? text.length : text.indexOf("\n", start));
@@ -158,9 +178,9 @@ export async function mount(root, { base, examples, start = examples[0][1][0][0]
     stop();
     losses = [];
     pinned = false;
-    panel = "MR";
     host = 0;
     record();
+    if (editor.value === original.source) Object.assign(original, { results: results(states), texts: beats.map((beat) => beat.text), memory: contents() });
     go(0);
   }
 
@@ -175,6 +195,12 @@ export async function mount(root, { base, examples, start = examples[0][1][0][0]
     // Past a few dozen beats only the ones of note are drawn.
     marks.replaceChildren(...beats.map((beat, i) => (beat.key || beats.length <= 40) && el("i", { class: `${beat.bad ? "rs-fault" : ""}${beat.key ? " rs-key" : ""}`, style: `left:${((i + 1) / beats.length) * 100}%` })).filter(Boolean));
   }
+
+  /** What each region holds in the end. */
+  const contents = () => {
+    const end = states.at(-1);
+    return new Map(end.hosts.flatMap((h, i) => h.regions.map((r) => [r.name, engine.memory(end, i, r).join()])));
+  };
 
   /** Tells the run again, and returns to the same moment of it. */
   function rerun(state) {
@@ -233,7 +259,7 @@ export async function mount(root, { base, examples, start = examples[0][1][0][0]
     if (fresh) {
       page = undefined;
       if (!after.wire.some((f) => f.id === chosen)) chosen = stage.chosen = null;
-      if (beat && !pinned) follow(beat);
+      if (!pinned) follow();
       place = beat ? (beat.place === "switch" ? "switch" : beat.place) : 0;
     }
     renderCaption(beat, after);
@@ -317,8 +343,18 @@ export async function mount(root, { base, examples, start = examples[0][1][0][0]
     renderControls();
   }
 
+  /** Opens the panel for the step in view. The story is followed from its
+      start, so that a step looks the same however it was reached. The example's
+      own panel opens the run and closes it. */
+  function follow() {
+    panel = "About";
+    if (at === 0) return;
+    for (const beat of beats.slice(0, at)) turnTo(beat);
+    if (at === beats.length) panel = "About";
+  }
+
   /** Opens the panel a beat changed, unless the open one is among them. */
-  function follow(beat) {
+  function turnTo(beat) {
     const found = FIRST.filter((name) => beat.changes[name]);
     const fault = found.find((name) => Object.values(beat.changes[name]).includes("fault") && (name !== "Packet" || beat.byHand));
     if (beat.lead ?? fault) panel = beat.lead ?? fault;
@@ -337,7 +373,7 @@ export async function mount(root, { base, examples, start = examples[0][1][0][0]
 
   function unpin() {
     pinned = false;
-    if (beats[at - 1]) follow(beats[at - 1]);
+    follow();
     renderState();
   }
 
@@ -354,8 +390,7 @@ export async function mount(root, { base, examples, start = examples[0][1][0][0]
     off(backButton, at === 0);
     slider.value = at;
     slider.setAttribute("aria-valuetext", at === 0 ? "start" : `${at} of ${beats.length}`);
-    count.textContent = `${at} of ${beats.length}`;
-    count.title = states.length > 0 ? `Tick ${states[beats[at - 1]?.to ?? 0].now}` : "";
+    count.textContent = `${at} of ${beats.length}, tick ${states[beats[at - 1]?.to ?? 0]?.now ?? 0}`;
     [...marks.children].forEach((mark) => mark.classList.toggle("rs-past", parseFloat(mark.style.left) <= (at / beats.length) * 100 + 0.01));
   }
 
@@ -364,7 +399,7 @@ export async function mount(root, { base, examples, start = examples[0][1][0][0]
     const broken = last && ["invalid", "stuck", "stopped"].includes(after.status);
     caption.className = `rs-caption rs-at-${beat ? (beat.place === "switch" || beat.parts.some((part) => part.place !== beat.place) ? "switch" : HOSTS[beat.place]) : "a"}${beat?.bad || beat?.byHand || broken ? " rs-fault" : ""}`;
     const end = broken ? ` Line ${after.line}: ${after.message}.` : last && after.status === "running" ? " The run is longer than this page follows." : "";
-    caption.textContent = ((beat?.text ?? (broken ? "" : beats.length === 0 ? "Write a program below, or choose an example." : "Press Step to begin, or Guide to see how this works.")) + end).trim();
+    caption.textContent = ((beat?.text ?? (broken ? "" : beats.length === 0 ? "Write a program below, or choose an example." : `${note && editor.value === original.source ? `${note.summary} ` : ""}Press Step to begin, or Guide to see how this works.`)) + end).trim();
   }
 
   function renderProgram(state) {
@@ -374,6 +409,9 @@ export async function mount(root, { base, examples, start = examples[0][1][0][0]
     marker.hidden = state.line === 0;
     marker.dataset.line = state.line;
     marker.classList.toggle("rs-fault", wrong);
+    // A poll is in view for most of a run, and is not what sends the packets.
+    const waits = !wrong && at > 0 && at < beats.length && /^\s*(poll|wait)\b/.test(editor.value.split("\n")[state.line - 1] ?? "");
+    marker.dataset.says = waits ? "waiting here" : "";
     problem.textContent = wrong ? `Line ${state.line}: ${state.message}.` : "";
     const height = parseFloat(getComputedStyle(editor).lineHeight);
     const top = (state.line - 1) * height;
@@ -413,8 +451,12 @@ export async function mount(root, { base, examples, start = examples[0][1][0][0]
     const notified = reads ? [0, 1].find((h) => states.at(-1).hosts[h].limiter.cuts > 0) ?? from : from;
     const sent = beat?.notes.findLast((n) => ["packet_sent", "packet_resent", "pause_sent", "unpause_sent"].includes(n.kind))?.flight;
     // What a list may fill below the PSN strip, at 21 pixels a row.
+    const changed = states.length > 0 && editor.value !== original.source;
+    const first = changed ? beats.findIndex((b, i) => b.text !== original.texts[i]) : -1;
     const room = narrow.matches ? 0 : body.parentElement.clientHeight - 136;
     refill(body, ...PANELS[panel].draw({
+      note, original: changed ? original.results : null, onTry: attempt, onUndo: () => attempt(null), onDifference: first >= 0 ? () => { stop(); go(first + 1); } : null,
+      differs: changed && panel === "About" && after.status !== "invalid" ? [...contents()].filter(([name, bytes]) => original.memory.has(name) && original.memory.get(name) !== bytes).map(([name]) => name) : [],
       engine, states, before: states[beat?.from ?? start], after, beat, h: host, upTo: beat?.to ?? start, narrow: narrow.matches,
       from: panel === "DCQCN" ? notified : from,
       to: tanks.length === 1 ? tanks[0] : Number(Object.keys(found.Switch ?? {})[0] ?? 1 - from),

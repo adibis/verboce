@@ -48,6 +48,8 @@ export class Stage {
     this.root = svg("svg", { class: "rs-stage", role: "group", "aria-label": "Host a on the left, host b on the right and the switch between them" },
       svg("defs", {}, ["rest", "lit"].map((kind) => svg("marker", { id: `rs-tip-${kind}`, viewBox: "0 0 8 8", refX: 6, refY: 4, markerUnits: "userSpaceOnUse", markerWidth: 10, markerHeight: 10, orient: "auto" }, svg("path", { d: "M0 0L8 4L0 8z", class: `rs-tip-${kind}` })))),
       this.art, this.middle, this.packets);
+    // On a small screen the graphs stay in view beside either host.
+    this.strip = svg("svg", { class: "rs-strip", viewBox: `${CHARTS.x - 4} 0 ${CHARTS.w + 8} 92`, "aria-hidden": "true" });
     this.look("all");
   }
 
@@ -57,6 +59,7 @@ export class Stage {
     this.narrow = place !== "all";
     this.place = place;
     this.hideOthers();
+    this.drawStrip();
     this.root.setAttribute("viewBox", `${views[place][0]} 0 ${views[place][1]} ${HEIGHT}`);
   }
 
@@ -78,10 +81,16 @@ export class Stage {
       return everything || port.dropped + port.pauses > 0 || (marking.enabled && port.peak >= marking.low);
     });
     const cut = [0, 1].filter((h) => states.at(-1).hosts[h].limiter.cuts > 0);
+    const full = [0, 1].filter((h) => states.some((s) => s.hosts[h].qp.waiting === "replay_full"));
     this.charts = [
       ...this.tanks.map((to) => ({ title: `Queue to ${HOSTS[to]}`, open: ["Switch", null], read: (s) => s.ports[to].bytes, show: kilobytes, held: (s) => s.hosts[1 - to].qp.paused,
+        // PFC counts only what one sender has queued. It needs a line of its
+        // own once others are in the queue too.
+        share: states.some((s) => s.ports[to].bytes !== s.ports[to].from_peer) ? (s) => s.ports[to].from_peer : null, says: `thin: ${HOSTS[1 - to]}'s own, which PFC counts`,
         top: Math.max(states.at(-1).ports[to].peak, ...this.levels().map(([, at]) => at), 1) * 1.08, levels: this.levels() })),
       ...cut.map((h) => ({ title: `Sending rate of ${HOSTS[h]}`, open: ["DCQCN", h], read: (s) => s.hosts[h].limiter.rate, show: percent, held: (s) => s.hosts[h].qp.paused, top: 65536, levels: [] })),
+      ...(this.tanks.length + cut.length > 0 ? [] : full).map((h) => ({ title: `Replay buffer of ${HOSTS[h]}`, open: ["PSN", h], read: (s) => s.hosts[h].replay.length, show: (n) => `${n} of ${states[0].config.replay}`,
+        held: (s) => s.hosts[h].qp.waiting === "replay_full", shade: "shaded: full, so nothing can be sent", top: states[0].config.replay * 1.08, levels: [["full", states[0].config.replay, "rs-mark"]] })),
     ].slice(0, 3);
   }
 
@@ -128,6 +137,17 @@ export class Stage {
   drawMiddle(index, beat = null) {
     refill(this.middle, this.drawSwitch(this.states[index], beat), ...this.drawCharts(index));
     if (this.narrow) this.hideOthers();
+    this.index = index;
+    this.drawStrip();
+  }
+
+  drawStrip() {
+    const shown = this.narrow && this.place !== "switch" && this.charts?.length > 0;
+    this.strip.toggleAttribute("hidden", !shown);
+    if (!shown) return;
+    this.strip.replaceChildren(...this.drawCharts(this.index ?? 0));
+    // The same graphs can be reached by keyboard under Switch.
+    for (const chart of this.strip.children) { chart.removeAttribute("tabindex"); chart.removeAttribute("data-place"); }
   }
 
   /** The arrows between the blocks of a walk, and the numbers of its stages. */
@@ -163,12 +183,14 @@ export class Stage {
       const y = (v) => bottom - (Math.min(v, chart.top) / chart.top) * (bottom - top);
       let last = chart.read(past[0]);
       let d = `M${left} ${y(last)}`;
+      let own = chart.share && `M${left} ${y(chart.share(past[0]))}`;
       const held = [];
       let since = null;
       for (const state of past) {
         const v = chart.read(state);
         if (v !== last) d += `H${x(state.now).toFixed(1)}V${y(v).toFixed(1)}`;
         last = v;
+        if (own) own += `H${x(state.now).toFixed(1)}V${y(chart.share(state)).toFixed(1)}`;
         if (chart.held(state)) since ??= state.now;
         else if (since !== null) { held.push([since, state.now]); since = null; }
       }
@@ -178,14 +200,15 @@ export class Stage {
       return svg("g", { class: "rs-history", "data-place": "switch", "data-key": chart.title, ...pressable(`${chart.title}, now ${chart.show(last)}: show its state`, () => this.onBlock(...chart.open)) },
         svg("rect", { x: left - 4, y: 0, width: wide + 8, height: 90, rx: 4, class: "rs-hit" }),
         text(left, 13, chart.title, "rs-title"), text(right, 13, chart.show(last), "rs-figure", "end"),
-        held.map(([from, to]) => svg("rect", { x: x(from), y: top, width: Math.max(1.5, x(to) - x(from)), height: bottom - top, class: "rs-held" })),
+        held.map(([from, to]) => svg("rect", { x: x(from), y: top, width: Math.max(1.5, x(to) - x(from)), height: bottom - top, class: `rs-held${chart.shade ? " rs-waits" : ""}` })),
         chart.levels.map(([name, at, kind]) => {
           floor = Math.min(y(at) + 4, floor - 11);
           return [svg("line", { x1: left, x2: right, y1: y(at), y2: y(at), class: `rs-level ${kind}` }), text(right + 5, floor, name, `rs-level-name ${kind}`)];
         }),
         svg("line", { x1: left, x2: right, y1: bottom, y2: bottom, class: "rs-axis" }),
+        own && svg("path", { d: own, class: "rs-trace rs-own" }),
         svg("path", { d: `${d}H${x(now).toFixed(1)}`, class: "rs-trace" }), svg("circle", { cx: x(now), cy: y(last), r: 3.5, class: "rs-now" }),
-        held.length > 0 && text(left, bottom + 13, "shaded: paused by PFC", "rs-level-name"));
+        (chart.share || held.length > 0) && text(left, bottom + 13, chart.share ? chart.says : chart.shade ?? "shaded: paused by PFC", "rs-level-name"));
     });
   }
 

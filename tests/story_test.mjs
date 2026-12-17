@@ -6,7 +6,7 @@
 import assert from "node:assert/strict";
 import { readdir, readFile } from "node:fs/promises";
 import { Engine } from "../web/engine.js";
-import { addStatement, STATEMENTS } from "../web/language.js";
+import { addStatement, change, STATEMENTS } from "../web/language.js";
 import { PANELS } from "../web/panels.js";
 import { beatsOf, BLOCK_RESTS, BLOCK_VALUES, MAX_TEXT, missing, tally } from "../web/story.js";
 import { isBad, NOTES } from "../web/words.js";
@@ -48,7 +48,37 @@ const programs = {
   "a mistake": "nonsense",
   "nothing": "",
 };
-for (const file of await readdir(new URL("../examples/", import.meta.url))) programs[file] = await readFile(new URL(`../examples/${file}`, import.meta.url), "utf8");
+for (const file of await readdir(new URL("../examples/", import.meta.url))) if (file.endsWith(".roce")) programs[file] = await readFile(new URL(`../examples/${file}`, import.meta.url), "utf8");
+
+// What the page says about each example, and what it says a change will do.
+const listing = JSON.parse(await readFile(new URL("../examples/examples.json", import.meta.url), "utf8"));
+const notes = listing.flatMap((group) => group.examples);
+assert.deepEqual(notes.map((e) => `${e.file}.roce`).sort(), Object.keys(programs).filter((name) => name.endsWith(".roce")).sort(), "every example is listed, once");
+const note = notes[0];
+for (const example of notes) {
+  const source = programs[`${example.file}.roce`];
+  const end = (text) => {
+    const state = engine.record(text, []).at(-1);
+    const each = (read) => state.hosts.map(read);
+    const memory = Object.fromEntries(state.hosts.flatMap((h, i) => h.regions.map((r) => [r.name, engine.memory(state, i, r).join()])));
+    return {
+      memory, ticks: state.now, status: state.status, dropped: state.ports[1].dropped, pauses: state.ports[1].pauses, cuts: state.hosts[0].limiter.cuts,
+      sent: each((h) => h.counters.packets_sent), resent: each((h) => h.counters.packets_resent), failed: [0, 1].filter((h) => state.hosts[h].qp.state === "failed"),
+    };
+  };
+  const before = end(source);
+  assert.equal(before.status, "done", `${example.file} finishes`);
+  for (const suggestion of example.try) {
+    const after = end(change(source, suggestion));
+    for (const [what, value] of Object.entries(suggestion.expect)) {
+      const where = `${example.file}, "${suggestion.say}": ${what}`;
+      // For memory: whether a region ends up as it does in the example.
+      if (what === "memory") for (const [region, same] of Object.entries(value)) assert.equal(after.memory[region] === before.memory[region], same, `${where} of ${region}`);
+      else assert.deepEqual(after[what], value, where);
+    }
+    if (suggestion.expect.ticks) assert.ok(suggestion.expect.ticks === before.ticks || suggestion.say.includes(String(suggestion.expect.ticks)), `${example.file}: the text gives the tick that is checked`);
+  }
+}
 
 const told = new Set();
 function check(name, source, losses = [], every = false) {
@@ -78,7 +108,7 @@ function check(name, source, losses = [], every = false) {
     }
     for (const { draw } of Object.values(PANELS)) for (const h of [0, 1]) draw({
       engine, states, before: states[beat.from], after: states[beat.to], beat, h, from: h, to: h, upTo: beat.to,
-      lost: missing(beats, i + 1, states), rows: 4, packetId: states[beat.to].wire[0]?.id, view: {}, onLose() {},
+      lost: missing(beats, i + 1, states), rows: 4, packetId: states[beat.to].wire[0]?.id, view: {}, note, onLose() {},
     });
     for (const n of beat.notes) told.add(n.kind);
   });

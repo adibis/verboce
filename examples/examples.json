@@ -1,0 +1,166 @@
+[
+  {
+    "name": "Moving data",
+    "blurb": "What a transfer looks like when nothing is in its way, and who does the work.",
+    "examples": [
+      {
+        "file": "write",
+        "title": "One RDMA WRITE",
+        "summary": "Four packets, one acknowledgement, and a host whose software does nothing during the transfer.",
+        "watch": "One work request becomes four packets, and one ACK answers them all. Each packet leaves an entry in host a's replay buffer until that ACK comes. Only then is the completion written, and not when the last packet leaves.",
+        "try": [
+          { "say": "Set the MTU to 256. The same bytes take 16 packets and 4 ACKs, because host a asks for one every four packets here. Real NICs choose their own interval.", "lines": { "mtu 1024": "mtu 256" }, "expect": { "sent": [16, 4], "status": "done" } },
+          { "say": "Start at sequence number 0xFFFFFE. The numbers wrap to 0 partway through, and nothing else changes.", "add": "psn 0xFFFFFE", "expect": { "ticks": 55, "status": "done" } }
+        ]
+      },
+      {
+        "file": "immediate",
+        "title": "Telling the other side",
+        "summary": "A plain WRITE is silent. This one carries a number, and host b's software hears of it.",
+        "watch": "Host b posts a receive first, although the data does not go there. The last packet carries the number, uses up that receive and gives host b a completion. Host b learns that the data is there at the moment it is.",
+        "try": [
+          { "say": "Use a plain WRITE. The data still arrives, but host b waits for a completion that never comes.", "lines": { "write_imm a.src b.dst 4096 7": "write a.src b.dst 4096" }, "expect": { "status": "stuck" } },
+          { "say": "Take the receive away. The data of the last packet is refused until host a runs out of retries.", "lines": { "recv b.none": null, "poll b": null }, "expect": { "status": "done", "failed": [0] } }
+        ]
+      },
+      {
+        "file": "fence",
+        "title": "A fence and an unsignaled READ",
+        "summary": "A WRITE sends on the data a READ is still fetching. A fence makes it wait.",
+        "watch": "Both requests are posted at once, but the WRITE does not leave until the last READ packet is in host a's memory. Only the WRITE reports a completion, because the READ is marked unsignaled.",
+        "try": [
+          { "say": "Take the fence away. The WRITE leaves before the READ data arrives, so host b receives zeros, and the completion still says success.", "lines": { "write a.buf b.dst fence": "write a.buf b.dst" }, "expect": { "status": "done", "failed": [], "memory": { "b.dst": false, "a.buf": true } } },
+          { "say": "Let the READ report as well. The program polls once, and takes the READ's completion.", "lines": { "read a.buf b.src unsignaled": "read a.buf b.src" }, "expect": { "status": "done" } }
+        ]
+      }
+    ]
+  },
+  {
+    "name": "Loss and retry",
+    "blurb": "A packet goes missing. Who notices, how, and what is sent again.",
+    "examples": [
+      {
+        "file": "lost-packet",
+        "title": "A lost packet",
+        "summary": "The second of four packets is lost. One NAK, and go-back-N sends three again.",
+        "watch": "Host b refuses packets 1002 and 1003 although they arrived intact, because 1001 has not. It sends a single NAK. Host a goes back to the gap and sends everything from there.",
+        "try": [
+          { "say": "Lose the last packet instead. Nothing arrives after it to show the gap, so there is no NAK. The retry timer runs out, and all four packets go again.", "lines": { "drop a 2": "drop a 4" }, "expect": { "resent": [4, 0], "status": "done" } },
+          { "say": "Hold the packet up instead of losing it. It arrives, but after the next one, and go-back-N sends three packets again all the same.", "lines": { "drop a 2": "delay a 2 10" }, "expect": { "resent": [3, 0], "status": "done" } }
+        ]
+      },
+      {
+        "file": "lost-ack",
+        "title": "A lost acknowledgement",
+        "summary": "The data arrives, but the answer does not. Only a timer can find that out.",
+        "watch": "From host a, a lost ACK looks exactly like lost data. The timer runs out and the packet goes again. Host b sees a number it has already had, writes nothing, and repeats its ACK.",
+        "try": [
+          { "say": "Wait only 60 ticks before a retry. The transfer ends at tick 110 instead of 710.", "add": "timeout 60", "expect": { "ticks": 110, "status": "done" } },
+          { "say": "Lose the next three ACKs too. The retries run out and the WRITE fails, although its data reached host b at the first attempt.", "lines": { "drop b 1": "drop b 1\ndrop b 2\ndrop b 3\ndrop b 4" }, "expect": { "status": "done", "failed": [0], "memory": { "b.dst": true } } }
+        ]
+      },
+      {
+        "file": "read",
+        "title": "A READ that loses data",
+        "summary": "One request brings four packets back. The third is lost, and host a asks again for what it misses.",
+        "watch": "The request carries no data, only an address, a key and a length. When packet 1003 arrives in place of 1002, host a keeps what it has and sends a second request that starts at the gap. Host b's NIC answers both without its software.",
+        "try": [
+          { "say": "Lose the request itself. Nothing arrives to show a gap, so only the retry timer can find out.", "lines": { "drop b 3": "drop a 1" }, "expect": { "status": "done", "resent": [1, 0] } },
+          { "say": "Lose nothing, and count the packets host a sends.", "lines": { "drop b 3": null }, "expect": { "status": "done", "sent": [1, 4] } }
+        ]
+      },
+      {
+        "file": "small-replay",
+        "title": "A small replay buffer",
+        "summary": "Room for four packets on a long link, and a sender that mostly waits.",
+        "watch": "Every packet stays in the replay buffer until it is acknowledged. With four entries and a long cable, host a fills the buffer at once and then stands still until an ACK has made the round trip. The graph shows how long.",
+        "try": [
+          { "say": "Give it room for 16. The whole transfer fits in flight, and it ends at tick 431 instead of 1231.", "lines": { "replay 4": "replay 16" }, "expect": { "ticks": 431, "status": "done" } },
+          { "say": "Give it room for 2. It takes until tick 2441.", "lines": { "replay 4": "replay 2" }, "expect": { "ticks": 2441, "status": "done" } }
+        ]
+      }
+    ]
+  },
+  {
+    "name": "Congestion",
+    "blurb": "Host b's port is slower than what is sent to it, or someone else is using it. A queue grows in the switch.",
+    "examples": [
+      {
+        "file": "overflow",
+        "title": "Neither PFC nor DCQCN: the switch drops",
+        "summary": "A small buffer with nothing to protect it. The switch discards what does not fit.",
+        "watch": "The queue climbs to the limit and the switch drops 14 packets. Nothing tells host a. It learns from a NAK much later, and then sends 16 packets again, with them some that had arrived.",
+        "try": [
+          { "say": "Let host a have only 8 packets in flight, fewer than the queue can hold. Nothing is lost, and the transfer ends at tick 559 instead of 619.", "lines": { "replay 32": "replay 8" }, "expect": { "dropped": 0, "ticks": 559, "status": "done" } },
+          { "say": "Allow no retries. The first loss ends the connection.", "lines": { "retry 7": "retry 0" }, "expect": { "failed": [0], "status": "done" } }
+        ]
+      },
+      {
+        "file": "pause",
+        "title": "PFC alone",
+        "summary": "The switch stops host a when its queue passes XOFF and lets it go at XON.",
+        "watch": "The queue keeps climbing for a while after XOFF, because host a sends until the pause reaches it. A real pause stops everything at that priority, other connections too, and runs out after a set time unless the switch repeats it.",
+        "try": [
+          { "say": "Make the cables ten times longer. The pause arrives after host a has sent everything, too late to help.", "add": "latency 100", "expect": { "status": "done", "dropped": 0 } },
+          { "say": "Turn PFC off and give the switch only 8k. It drops 26 packets.", "lines": { "pfc 4k 2k": "buffer 8k\npfc off" }, "expect": { "dropped": 26, "status": "done" } }
+        ]
+      },
+      {
+        "file": "headroom",
+        "title": "PFC without enough headroom",
+        "summary": "PFC is on, and packets are lost all the same.",
+        "watch": "The room above XOFF has to hold everything that arrives before the pause takes effect. Here that is more than 4k: the switch asks for a pause in good time, and still drops 11 packets while it travels.",
+        "try": [
+          { "say": "Double the buffer to 24k. What is on its way now fits, and nothing is lost.", "lines": { "buffer 12k": "buffer 24k" }, "expect": { "dropped": 0, "status": "done" } },
+          { "say": "Shorten the cables to 2 ticks. The pause arrives in time, and the same buffer is enough.", "lines": { "latency 40": "latency 2" }, "expect": { "dropped": 0, "status": "done" } }
+        ]
+      },
+      {
+        "file": "congestion",
+        "title": "ECN and DCQCN",
+        "summary": "The switch marks packets, host b answers with CNPs, and host a cuts its rate.",
+        "watch": "Follow one mark. The switch sets it on a packet, host b turns it into a CNP, and the CNP cuts host a's rate to half, just what host b's port can take. With no new CNP the rate climbs again, until the next one.",
+        "try": [
+          { "say": "Turn DCQCN off. The marks go on, but nobody acts on them. The queue passes XOFF, and PFC has to stop host a.", "add": "dcqcn off", "expect": { "pauses": 1, "cuts": 0, "status": "done" } },
+          { "say": "Make host b's port slower still. The queue fills before any CNP can reach host a, and PFC has to catch the first burst. DCQCN does not replace it.", "lines": { "slow b 2": "slow b 4" }, "expect": { "pauses": 1, "status": "done" } }
+        ]
+      },
+      {
+        "file": "burst",
+        "title": "A burst from other hosts",
+        "summary": "Others fill the queue just ahead of host a. Its packets are marked for a crowd it did not cause.",
+        "watch": "Host a's packets join a queue that twelve packets from other hosts have filled, and two of them are marked. Host a's rate is cut twice, to a quarter, and begins to climb again when the CNPs stop.",
+        "try": [
+          { "say": "Turn DCQCN off. The transfer ends at tick 151 instead of 193, so most of the delay came from the rate cuts and not from the burst.", "add": "dcqcn off", "expect": { "ticks": 151, "status": "done" } },
+          { "say": "Double the burst. PFC now pauses host a too, once its own packets pass XOFF. In this model the hosts that sent the burst are never paused.", "lines": { "burst b 12": "burst b 24" }, "expect": { "pauses": 1, "status": "done" } }
+        ]
+      }
+    ]
+  },
+  {
+    "name": "Refusals",
+    "blurb": "The packet arrives intact, and the answer is no. Sometimes waiting helps, and sometimes nothing does.",
+    "examples": [
+      {
+        "file": "receiver-not-ready",
+        "title": "No receive posted",
+        "summary": "A SEND arrives before host b has said where to put it.",
+        "watch": "Host b answers with a receiver-not-ready (RNR) NAK, which also says how long to wait. By the time host a tries again, a receive is posted. This refusal has its own retry counter, apart from the one for lost packets.",
+        "try": [
+          { "say": "Post the receive before the SEND. There is nothing to refuse.", "lines": { "send a.src": "recv b.inbox\nsend a.src", "recv b.inbox": null }, "expect": { "resent": [0, 0], "status": "done" } },
+          { "say": "Post it far too late, with one retry. The retries run out and the SEND fails. The program then waits at poll b for a message that never comes.", "lines": { "wait 50": "wait 500" }, "add": "rnr_retry 1", "expect": { "status": "stuck", "failed": [0] } }
+        ]
+      },
+      {
+        "file": "refused-key",
+        "title": "A refused key",
+        "summary": "Host b lets its peer read the buffer, not write it. The connection does not survive the attempt.",
+        "watch": "No retry can cure a missing permission, so there is none. Both queue pairs enter their error state, and the second WRITE is flushed without being carried out.",
+        "try": [
+          { "say": "Allow writing. Both WRITEs succeed.", "lines": { "reg b.dst 1024 read": "reg b.dst 1024 write" }, "expect": { "failed": [], "status": "done" } },
+          { "say": "Allow writing, but in another protection domain. The right is there, and the key is refused all the same.", "lines": { "reg b.dst 1024 read": "reg b.dst 1024 write pd 2" }, "expect": { "failed": [0, 1], "status": "done" } }
+        ]
+      }
+    ]
+  }
+]

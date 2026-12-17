@@ -49,13 +49,14 @@ You can also click a packet on a cable and press **Lose this packet**, without
 changing the program. A long run tells its routine packets together; **View** can give
 each a step of its own.
 
-The page comes with these [examples](examples):
+The page comes with these [examples](examples). Each says what to watch, and
+suggests changes that one click makes; the page then compares the two runs.
 
 | | |
 |---|---|
-| Moving data | [A WRITE](examples/write.roce), [a READ that loses data](examples/read.roce), [a fence](examples/fence.roce) |
-| Congestion | [ECN and DCQCN](examples/congestion.roce), [PFC alone](examples/pause.roce), [neither, so the switch drops](examples/overflow.roce), [a burst from other hosts](examples/burst.roce) |
-| Loss and retry | [A lost packet](examples/lost-packet.roce), [a lost acknowledgement](examples/lost-ack.roce), [a small replay buffer](examples/small-replay.roce) |
+| Moving data | [A WRITE](examples/write.roce), [a WRITE that tells the other side](examples/immediate.roce), [a fence](examples/fence.roce) |
+| Loss and retry | [A lost packet](examples/lost-packet.roce), [a lost acknowledgement](examples/lost-ack.roce), [a READ that loses data](examples/read.roce), [a small replay buffer](examples/small-replay.roce) |
+| Congestion | [Neither PFC nor DCQCN](examples/overflow.roce), [PFC alone](examples/pause.roce), [PFC without enough headroom](examples/headroom.roce), [ECN and DCQCN](examples/congestion.roce), [a burst from other hosts](examples/burst.roce) |
 | Refusals | [No receive posted](examples/receiver-not-ready.roce), [a refused key](examples/refused-key.roce) |
 
 ## What it models
@@ -90,8 +91,6 @@ may choose, the model takes one simple answer:
 - DCQCN follows the 2015 paper, with a gain of 1/16 instead of the 1/256 it
   settles on, so that the estimate moves within a short program. Hyper
   increase, which the paper leaves open, adds a larger fixed step.
-- A marked packet that arrives before the next notification is allowed has
-  one sent as soon as it is.
 - Completions follow the acknowledged sequence number. The message sequence
   number is carried and shown but not needed for that.
 - A host whose peer has failed is not told; it finds out by its retries.
@@ -134,13 +133,12 @@ import { mount } from "/simulator/simulator.js";
 
 await mount(document.getElementById("simulator"), {
   base: new URL("/simulator/", location.href),
-  examples: [["Moving data", [["write", "One RDMA WRITE"]]]],
 });
 ```
 
-`base` is the address the copy is served from, ending in a slash. `examples`
-is what the menu offers: groups of file names, without `.roce`, and titles.
-The first one is opened, or the one named by `start`. With `onChoose`, a
+`base` is the address the copy is served from, ending in a slash. The menu
+offers what `examples/examples.json` lists, with the text shown beside each
+example. The first one is opened, or the one named by `start`. With `onChoose`, a
 function, choosing from the menu calls it with the file name instead, so that
 each example can have a page of its own; `home` is then the address of the page
 that lists them. The simulator fills the height of the window; set

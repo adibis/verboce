@@ -109,14 +109,36 @@ export const noteText = (n) => {
 };
 export const isBad = (n) => NOTES[n.kind].bad === true || (n.kind === "completion_written" && n.status !== "success");
 
+// What the abbreviations stand for, in the order a transfer meets them.
+export const TERMS = [
+  ["RDMA", "Remote direct memory access. A NIC reads or writes the memory of another host without that host's software taking part."],
+  ["QP", "Queue pair: a send queue and a receive queue, and one end of a connection. RTS means ready to send; ERROR means it is finished."],
+  ["WQE", "Work queue entry: one request that software has posted, such as a WRITE."],
+  ["Doorbell", "The write to a NIC register with which software says that new work is posted."],
+  ["MR, lkey, rkey", "A memory region is memory registered for the NIC to use. The lkey names it for local use, and the rkey lets the peer use it."],
+  ["PSN", "Packet sequence number, 24 bits. The receiver accepts only the next one."],
+  ["ACK, NAK", "An ACK says that everything up to a PSN has arrived. A NAK says what went wrong instead."],
+  ["RNR", "Receiver not ready: a message that needs a posted receive found none."],
+  ["Replay buffer", "What the sender remembers of each packet until it is acknowledged, so that it can send it again."],
+  ["Go-back-N", "After a loss the sender starts again at the gap and repeats everything from there."],
+  ["CQE", "Completion queue entry: the result of a request, for software to poll."],
+  ["MSN", "Message sequence number: how many messages the receiver has finished. ACKs carry it."],
+  ["PFC, XOFF, XON", "Priority flow control. A switch pauses its neighbor when a queue passes XOFF and lets it go on at XON."],
+  ["ECN, CE", "Explicit congestion notification. The switch sets the CE mark on packets that meet a long queue."],
+  ["Kmin, Kmax", "The queue lengths at which marking begins, and from which every packet is marked."],
+  ["CNP", "Congestion notification packet: how a receiver tells the sender about CE marks."],
+  ["DCQCN", "The rule by which a sender cuts its rate when CNPs arrive and raises it when they stop."],
+];
+
 // Where the model is simpler than a real NIC, for a reader to know.
 export const LEFT_OUT = [
   ["Time", "Ticks only order events. They predict nothing about a real part."],
   ["Queue entries and keys", "The WQE fields follow the mlx5 layout; other vendors arrange them differently. One key serves as lkey and rkey."],
   ["Unsignaled work", "Its queue slot is free again once it is acknowledged. Real software may reuse it only after it has polled a later, signaled completion."],
   ["Receiver not ready", "A real responder chooses the wait and sends it in the RNR NAK. Here the setting rnr_delay decides."],
+  ["Acknowledgements", "Host a asks for an ACK every half replay buffer. Real NICs choose their own interval."],
   ["Credits", "ACKs carry no credit count. A real QP with its own receive queue reports how many receives are posted."],
-  ["PFC", "A pause lasts until the resume. A real one names a time and runs out unless it is repeated. Only host a and host b are ever paused, so bursts from other hosts can overflow the buffer with PFC on."],
+  ["PFC", "A pause lasts until the resume. A real one names a time and runs out unless it is repeated. Only host a and host b are ever paused, so bursts from other hosts can overflow the buffer with PFC on. Those bursts are never marked either."],
   ["ECN", "The switch spreads its marks evenly instead of drawing lots. Kmax is far lower and Pmax far higher than the 200 KB and 1% of the DCQCN paper, to suit short programs."],
   ["DCQCN", "It follows the 2015 paper with a gain of 1/16 in place of 1/256 and a short byte counter, so that a short program shows it working. Two choices are this model's own: the floor of 1/16 of line rate, and alpha starting again at 1 once the rate is back at line rate."],
   ["Failure", "With no receive posted, a responder whose QP fails has no completion to show for it. Real software learns of it from an asynchronous event."],

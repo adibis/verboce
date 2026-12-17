@@ -5,8 +5,8 @@
 latency 100
 replay  4
 
-reg  a.src 16k
-reg  b.dst 16k write
+reg  a.src 12k
+reg  b.dst 12k write
 fill a.src count
 
 write a.src b.dst

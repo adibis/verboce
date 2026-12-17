@@ -1,0 +1,19 @@
+# PFC is on, and packets are lost
+# all the same. The link is long,
+# and the buffer has only 4k of
+# room left above XOFF for what is
+# already on its way.
+latency 40
+replay  32
+slow    b 8
+buffer  12k
+dcqcn   off
+ecn     off
+pfc     8k 4k
+
+reg  a.src 24k
+reg  b.dst 24k write
+fill a.src count
+
+write a.src b.dst
+poll  a

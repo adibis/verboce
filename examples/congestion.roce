@@ -1,12 +1,15 @@
-# Host b's port is four times
-# slower than host a's. The queue
-# in the switch grows, packets are
-# marked, host b answers with
-# CNPs, and DCQCN cuts a's rate.
-# The first burst outruns all of
-# that, and PFC has to catch it.
-replay 32
-slow   b 4
+# Host b's port is half as fast as
+# host a's. The queue in the switch
+# grows, packets are marked, and
+# host b answers with CNPs. DCQCN
+# cuts host a's rate until the port
+# can keep up, then feels its way
+# back up.
+latency    2
+replay     24
+slow       b 2
+cnp        100
+rate_timer 30
 
 reg  a.src 40k
 reg  b.dst 40k write

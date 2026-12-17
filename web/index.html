@@ -23,12 +23,6 @@
   const root = document.getElementById("simulator");
   mount(root, {
     base: document.baseURI,
-    examples: [
-      ["Moving data", [["write", "One RDMA WRITE"], ["read", "A READ that loses data"], ["fence", "A fence and an unsignaled READ"]]],
-      ["Congestion", [["congestion", "ECN and DCQCN"], ["pause", "PFC alone"], ["overflow", "Neither: the switch drops"], ["burst", "A burst from other hosts"]]],
-      ["Loss and retry", [["lost-packet", "A lost packet"], ["lost-ack", "A lost acknowledgement"], ["small-replay", "A small replay buffer"]]],
-      ["Refusals", [["receiver-not-ready", "No receive posted"], ["refused-key", "A refused key"]]],
-    ],
   }).catch((error) => { root.textContent = `The simulator did not start: ${error.message}.`; });
 </script>
 </body>

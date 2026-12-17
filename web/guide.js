@@ -5,9 +5,10 @@
 
 import { el, svg } from "./elements.js";
 import { STATEMENTS, WRITING } from "./language.js";
-import { BOXES, LEFT_OUT, size } from "./words.js";
+import { BOXES, LEFT_OUT, size, TERMS } from "./words.js";
 
 const START = [
+  ["This example", "The first tab says what to watch and what to try. Apply makes a change for you, and the tab then compares the two runs."],
   ["Choose or write a program", "The list at the top left holds examples. The program itself is at the bottom left, and you can type in it: the run follows as you type."],
   ["Add a statement", "Press Add a line above the program, and then Add beside a statement. It goes where it belongs, with the regions it needs."],
   ["Step", "One thing happens, and the sentence at the top says what. Packets that do nothing new share a step in a long run; View can give each its own. The right and left arrow keys step too."],
@@ -18,8 +19,8 @@ const START = [
   ["Break something", "Click a packet on a cable to see its headers, then press Lose this packet. Put it back undoes that."],
 ];
 const TRY = [
+  ["Lose a packet by hand", "In One RDMA WRITE, step until a packet is on the cable, click it and lose it. Host b asks for it again."],
   ["Lose an ACK by hand", "In One RDMA WRITE, step until an ACK is on the cable, click it and lose it. Watch what the retry timer does."],
-  ["Take PFC away", "In PFC alone, add pfc off and buffer 8k. The graph above the switch hits the limit, and packets drop."],
   ["Squeeze the replay buffer", "In One RDMA WRITE, add replay 2 and latency 100. See how long the port stands idle."],
 ];
 
@@ -75,6 +76,7 @@ export function guide(config, add) {
       el("p", {}, WRITING),
       STATEMENTS.map(([name, note, list]) => el("section", { class: "rs-entries" }, el("h4", {}, name), el("p", {}, note), list.map(entry))),
     ]],
+    terms: ["Terms", [el("section", {}, terms(TERMS))]],
     key: ["Reading the picture", [
       el("div", { class: "rs-key-list rs-still" }, KEY.map(([name, list]) => el("section", {}, el("h4", {}, name),
         list.map(([sample, says]) => el("div", { class: "rs-sample" }, sample instanceof HTMLElement ? sample : svg("svg", { viewBox: "0 0 80 36", width: 80, height: 36, "aria-hidden": "true" }, sample), el("span", {}, says)))))),

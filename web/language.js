@@ -113,3 +113,18 @@ export function addStatement(source, statement) {
   const line = insert(lines, parts.join(" "));
   return { text: lines.join("\n"), line };
 }
+
+/** Makes one of the changes suggested beside an example: "lines" maps a line,
+    however it is spaced, to what takes its place, and "add" is a statement. */
+export function change(source, { lines = {}, add }) {
+  const plain = (line) => words(line).join(" ");
+  const left = new Map(Object.entries(lines));
+  const text = source.trimEnd().split("\n").flatMap((line) => {
+    if (!left.has(plain(line))) return [line];
+    const to = left.get(plain(line));
+    left.delete(plain(line));
+    return to === null ? [] : to.split("\n");
+  }).join("\n");
+  if (left.size > 0) throw new Error(`the program has no line ${[...left.keys()].join(", ")}`);
+  return add ? addStatement(text, add).text : text;
+}

@@ -231,26 +231,63 @@ function packet({ before, after, packetId, view, beat, onLose, onRestore, laterL
   ];
 }
 
-function memory({ after, h, beat, engine }) {
+/** The last thing written to a host's memory up to a state. */
+const lastWrite = (states, upTo, h) => states.slice(0, upTo + 1).findLast((s) => !s.byHand && s.notes.some((n) => n.kind === "payload_written" && n.host === h))?.notes.find((n) => n.kind === "payload_written" && n.host === h);
+
+function memory({ states, upTo, after, h, beat, engine, view }) {
   const { regions } = after.hosts[h];
   if (regions.length === 0) return [empty(`Nothing is registered on host ${HOSTS[h]}.`)];
   const writes = beat?.notes.filter((n) => n.kind === "payload_written" && n.host === h) ?? [];
   const write = writes.at(-1);
   const total = writes.reduce((sum, n) => sum + n.bytes, 0);
-  const region = regions.find((r) => write && write.value >= r.addr && write.value < r.addr + r.len) ?? regions[0];
+  const holds = (r, n) => n && n.value >= r.addr && n.value < r.addr + r.len;
+  // The region written to last is the one a reader wants to see.
+  const recent = write ?? lastWrite(states, upTo, h);
+  const region = regions[view.page] ?? regions.find((r) => holds(r, recent)) ?? regions[0];
   const bytes = engine.memory(after, h, region);
-  const offset = write ? Math.max(0, (write.value - region.addr - 16) & ~15) : 0;
+  const offset = holds(region, write) ? Math.max(0, (write.value - region.addr - 16) & ~15) : 0;
   const lines = [];
   for (let at = offset; at < Math.min(bytes.length, offset + 96); at += 16) {
     const fresh = writes.some((w) => region.addr + at >= w.value && region.addr + at < w.value + w.bytes);
     lines.push(el("div", { class: fresh ? "rs-changed" : null }, `${hex(region.addr + at, 8)}  ${Array.from(bytes.subarray(at, at + 16), (b) => b.toString(16).padStart(2, "0")).join(" ")}`));
   }
-  return [heading(`${region.name}, ${region.len.toLocaleString("en")} bytes`, write ? `${total.toLocaleString("en")} bytes written in this step, ${writes.length > 1 ? "the last " : ""}at ${hex(write.value)}` : regions.length > 1 ? `first of ${regions.length} regions` : "first 96 bytes"), el("pre", {}, lines)];
+  return [regions.length > 1 && el("div", { class: "rs-headers", role: "group", "aria-label": "Region" }, regions.map((r, i) => el("button", { type: "button", "data-key": r.name, "aria-pressed": String(r === region), onclick: () => view.turn(i) }, r.name))),
+    heading(`${region.name}, ${region.len.toLocaleString("en")} bytes`, holds(region, write) ? `${total.toLocaleString("en")} bytes written in this step, ${writes.length > 1 ? "the last " : ""}at ${hex(write.value)}` : `first ${Math.min(96, region.len)} bytes`), el("pre", {}, lines)];
+}
+
+const ENDINGS = { done: "finished", stuck: "stuck", stopped: "stopped", running: "cut short", invalid: "has a mistake" };
+
+/** How a run ends, in the terms its examples are about. */
+export function results(states) {
+  const end = states.at(-1);
+  const sum = (read) => end.hosts.reduce((total, host) => total + read(host), 0);
+  const ports = (read) => end.ports.reduce((total, port) => total + read(port), 0);
+  const failed = end.hosts.flatMap(({ qp }, h) => (qp.state === "failed" ? [HOSTS[h]] : []));
+  return {
+    "ends at tick": end.now, program: ENDINGS[end.status], "packets sent": sum((h) => h.counters.packets_sent), resent: sum((h) => h.counters.packets_resent),
+    "dropped by the switch": ports((p) => p.dropped), "PFC pauses": ports((p) => p.pauses), "rate cuts": sum((h) => h.limiter.cuts), "QP in ERROR": failed.length > 0 ? `at ${failed.join(" and ")}` : "none",
+  };
+}
+
+/** What to look for, what to change, and how the changed run compares. */
+function about({ note, states, original, differs, onTry, onUndo, onDifference }) {
+  const now = results(states);
+  const was = original ?? now;
+  const always = ["ends at tick", "packets sent"];
+  const rows = Object.keys(now).filter((name) => always.includes(name) || ![now[name], was[name]].every((v) => v === 0 || v === "none" || v === "finished"));
+  return [el("div", { class: "rs-columns rs-about" },
+    note && column("What to watch", null, el("p", {}, note.watch)),
+    note && column("Try this", null, note.try.map((t, i) => el("div", { class: "rs-try" }, el("button", { type: "button", "data-key": `try ${i}`, "aria-label": `Apply: ${t.say}`, onclick: () => onTry(t) }, "Apply"), el("p", {}, t.say)))),
+    column("The whole run", original ? "as written → as changed" : null,
+      rows.map((name) => row(name, now[name], was[name])),
+      (differs ?? []).map((name) => row(`${name} ends up`, "different", "as written", true)),
+      original && el("div", { class: "rs-after" }, onDifference && el("button", { type: "button", "data-key": "difference", onclick: onDifference }, "Go to the first difference"), el("button", { type: "button", "data-key": "undo", onclick: onUndo }, "Undo"))))];
 }
 
 // "perHost" panels show one host, chosen by the reader or the beat. The
 // others show both ends of one direction.
 export const PANELS = {
+  About: { draw: about, name: "This example" },
   WQE: { draw: wqe, perHost: true }, CQE: { draw: cqe, perHost: true }, MR: { draw: mr, perHost: true }, PSN: { draw: psn, name: "PSN and retry" },
   DCQCN: { draw: dcqcn }, Switch: { draw: queues, name: "PFC and ECN" }, Packet: { draw: packet }, Memory: { draw: memory, perHost: true },
 };

@@ -1,0 +1,13 @@
+# A plain WRITE tells host b's
+# software nothing. This one
+# carries a number, and uses up a
+# receive to deliver it.
+reg  a.src 4096
+reg  b.dst 4096 write
+reg  b.none 256
+fill a.src count
+
+recv b.none
+write_imm a.src b.dst 4096 7
+poll b
+poll a

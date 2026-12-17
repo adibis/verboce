@@ -52,7 +52,7 @@ covers it. Some changes touch several places:
 |---|---|
 | A statement | [src/program.zig](src/program.zig), [docs/language.md](docs/language.md) and the list in [web/language.js](web/language.js) |
 | A kind of event | [src/trace.zig](src/trace.zig), its words in [web/words.js](web/words.js) and [web/story.js](web/story.js), and a program in [tests/story_test.mjs](tests/story_test.mjs) that reaches it |
-| An example | The list in [build.zig](build.zig), a test in [tests/session_test.zig](tests/session_test.zig), the menu in [web/index.html](web/index.html) and the README. It may take at most 40 steps. |
+| An example | The list in [build.zig](build.zig), a test in [tests/session_test.zig](tests/session_test.zig), its texts in [examples/examples.json](examples/examples.json) and the README. It may take at most 40 steps. Give each suggested change an `expect`: the tests run it and check the result. |
 | `psn.zig`, `rate_limiter.zig` or `network_switch.zig` | Their [proofs](proofs), if you can run Lean. If not, say so in the pull request. |
 
 If you change the page, look at it in light and dark, and at the width of a

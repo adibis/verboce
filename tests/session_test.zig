@@ -99,6 +99,8 @@ const examples = .{
     @embedFile("receiver-not-ready"),
     @embedFile("refused-key"),
     @embedFile("small-replay"),
+    @embedFile("immediate"),
+    @embedFile("headroom"),
 };
 
 test "every example runs to its end" {
