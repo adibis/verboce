@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 const std = @import("std");
-const rate_limiter = @import("rnic_sim").rate_limiter;
+const rate_limiter = @import("verboce").rate_limiter;
 
 const expectEqual = std.testing.expectEqual;
 const line = rate_limiter.line;

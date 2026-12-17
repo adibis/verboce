@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 const std = @import("std");
-const network_switch = @import("rnic_sim").network_switch;
+const network_switch = @import("verboce").network_switch;
 
 const expectEqual = std.testing.expectEqual;
 const Port = network_switch.Port;

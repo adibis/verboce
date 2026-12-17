@@ -3,7 +3,7 @@
 //! The switch, the two hosts and their rates acting on each other.
 
 const std = @import("std");
-const rnic = @import("rnic_sim");
+const verboce = @import("verboce");
 const Harness = @import("harness.zig").Harness;
 
 const expectEqual = std.testing.expectEqual;
@@ -11,7 +11,7 @@ const expect = std.testing.expect;
 
 const len = 49152;
 
-fn transfer(config: rnic.sim.Config) !*Harness {
+fn transfer(config: verboce.sim.Config) !*Harness {
     const h = try Harness.create(config, len);
     errdefer h.destroy();
     try h.post(.write, 0, len);
@@ -59,7 +59,7 @@ test "notifications to one sender are never closer than the interval" {
 }
 
 test "rate control keeps the queue shorter than the window would" {
-    const base: rnic.sim.Config = .{ .replay = 32, .slowdown = .{ 1, 4 }, .pausing = .{ .enabled = false }, .buffer = 64 * 1024 };
+    const base: verboce.sim.Config = .{ .replay = 32, .slowdown = .{ 1, 4 }, .pausing = .{ .enabled = false }, .buffer = 64 * 1024 };
     var off = base;
     off.congestion.enabled = false;
     const with = try transfer(base);
@@ -73,7 +73,7 @@ test "rate control keeps the queue shorter than the window would" {
 }
 
 test "pausing prevents the loss that the same buffer suffers without it" {
-    var config: rnic.sim.Config = .{
+    var config: verboce.sim.Config = .{
         .replay = 32,
         .slowdown = .{ 1, 8 },
         .retries = 7,

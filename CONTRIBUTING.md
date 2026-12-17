@@ -1,10 +1,10 @@
-# Contributing to rnic-sim
+# Contributing to Verboce
 
 Bug reports, corrections, examples and code are all welcome.
 
 ## Found something wrong?
 
-Search the [issues](https://github.com/adibis/rnic-sim/issues) first, then
+Search the [issues](https://github.com/adibis/verboce/issues) first, then
 open one with:
 
 - the program you ran, cut down as far as it will go;

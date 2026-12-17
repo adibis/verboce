@@ -9,7 +9,7 @@ import assert from "node:assert/strict";
 
 const here = new URL(".", import.meta.url);
 const { instance } = await WebAssembly.instantiate(
-  await readFile(new URL("../zig-out/bin/rnic-sim.wasm", here)), {});
+  await readFile(new URL("../zig-out/bin/verboce.wasm", here)), {});
 const sim = instance.exports;
 
 const load = (text) => {
@@ -26,7 +26,7 @@ const state = () => {
 
 assert.equal(sim.sim_version(), 2);
 
-load(await readFile(new URL("../examples/lost-packet.rnic", here), "utf8"));
+load(await readFile(new URL("../examples/lost-packet.roce", here), "utf8"));
 while (state().wire.length === 0) assert.equal(sim.sim_step(1), 1);
 const before = state();
 sim.sim_step(1);

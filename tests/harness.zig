@@ -4,17 +4,17 @@
 //! transport tests share.
 
 const std = @import("std");
-const rnic = @import("rnic_sim");
+const verboce = @import("verboce");
 
-pub const Region = rnic.memory.Region;
-pub const Status = rnic.completion.Status;
+pub const Region = verboce.memory.Region;
+pub const Status = verboce.completion.Status;
 
 pub const Harness = struct {
-    sim: rnic.sim.Sim,
+    sim: verboce.sim.Sim,
     a: Region,
     b: Region,
 
-    pub fn create(config: rnic.sim.Config, len: u32) !*Harness {
+    pub fn create(config: verboce.sim.Config, len: u32) !*Harness {
         const h = try std.testing.allocator.create(Harness);
         errdefer std.testing.allocator.destroy(h);
         h.sim.reset(config);
@@ -36,13 +36,13 @@ pub const Harness = struct {
     }
 
     /// Work from host a, at the same offset in both buffers.
-    pub fn post(h: *Harness, operation: rnic.completion.Operation, offset: u32, len: u32) !void {
+    pub fn post(h: *Harness, operation: verboce.completion.Operation, offset: u32, len: u32) !void {
         return h.postWith(operation, offset, len, .{});
     }
 
     pub const Options = struct { signaled: bool = true, fence: bool = false };
 
-    pub fn postWith(h: *Harness, operation: rnic.completion.Operation, offset: u32, len: u32, options: Options) !void {
+    pub fn postWith(h: *Harness, operation: verboce.completion.Operation, offset: u32, len: u32, options: Options) !void {
         _ = try h.sim.postSend(0, .{
             .id = 0,
             .operation = operation,

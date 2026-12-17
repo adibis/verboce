@@ -4,7 +4,7 @@
 //! each request must complete exactly once, in order, with the right data.
 
 const std = @import("std");
-const rnic = @import("rnic_sim");
+const verboce = @import("verboce");
 const Harness = @import("harness.zig").Harness;
 
 const slot = 6000;
@@ -53,7 +53,7 @@ fn trial(seed: u64, faults: u32) !void {
         }, offset, len);
     }
     for (0..faults) |_| try h.sim.link.arm(.{
-        .kind = random.enumValue(rnic.link.FaultKind),
+        .kind = random.enumValue(verboce.link.FaultKind),
         .host = random.int(u1),
         .countdown = random.intRangeAtMost(u32, 1, 30),
         .delay = random.uintAtMost(u32, 3000),
@@ -67,7 +67,7 @@ fn trial(seed: u64, faults: u32) !void {
     try std.testing.expectEqual(.ready_to_send, h.sim.hosts[0].qp.state);
     for (0..count) |i| {
         const entry = h.sim.hosts[0].completions.pop() orelse return error.MissingCompletion;
-        try std.testing.expectEqual(rnic.completion.Status.success, entry.status);
+        try std.testing.expectEqual(verboce.completion.Status.success, entry.status);
         try std.testing.expectEqual(@as(u32, @intCast(i + 1)), entry.work_id);
     }
     try std.testing.expectEqual(null, h.sim.hosts[0].completions.pop());

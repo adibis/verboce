@@ -1,8 +1,8 @@
-# rnic-sim
+# Verboce
 
-A step-by-step simulator of an RDMA NIC, written in Zig and compiled to
-WebAssembly. It is the companion to [rnic.io](https://rnic.io), a book on how
-such a NIC works inside.
+A step-by-step RoCEv2 simulator, written in Zig and compiled to WebAssembly. It
+is the companion to [rnic.io](https://rnic.io), a book on how an RDMA NIC works
+inside.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/simulator-dark.png">
@@ -53,10 +53,10 @@ The page comes with these [examples](examples):
 
 | | |
 |---|---|
-| Moving data | [A WRITE](examples/write.rnic), [a READ that loses data](examples/read.rnic), [a fence](examples/fence.rnic) |
-| Congestion | [ECN and DCQCN](examples/congestion.rnic), [PFC alone](examples/pause.rnic), [neither, so the switch drops](examples/overflow.rnic), [a burst from other hosts](examples/burst.rnic) |
-| Loss and retry | [A lost packet](examples/lost-packet.rnic), [a lost acknowledgement](examples/lost-ack.rnic), [a small replay buffer](examples/small-replay.rnic) |
-| Refusals | [No receive posted](examples/receiver-not-ready.rnic), [a refused key](examples/refused-key.rnic) |
+| Moving data | [A WRITE](examples/write.roce), [a READ that loses data](examples/read.roce), [a fence](examples/fence.roce) |
+| Congestion | [ECN and DCQCN](examples/congestion.roce), [PFC alone](examples/pause.roce), [neither, so the switch drops](examples/overflow.roce), [a burst from other hosts](examples/burst.roce) |
+| Loss and retry | [A lost packet](examples/lost-packet.roce), [a lost acknowledgement](examples/lost-ack.roce), [a small replay buffer](examples/small-replay.roce) |
+| Refusals | [No receive posted](examples/receiver-not-ready.roce), [a refused key](examples/refused-key.roce) |
 
 ## What it models
 
@@ -117,7 +117,7 @@ core reports as JSON.
 
 ```sh
 zig build test    # unit tests
-zig build         # zig-out/bin/rnic-sim.wasm
+zig build         # zig-out/bin/verboce.wasm
 zig build smoke   # drive that module from Node, alone and through the page's code
 zig build web     # the page, the module and the examples in zig-out/web
 ```
@@ -139,7 +139,7 @@ await mount(document.getElementById("simulator"), {
 ```
 
 `base` is the address the copy is served from, ending in a slash. `examples`
-is what the menu offers: groups of file names, without `.rnic`, and titles.
+is what the menu offers: groups of file names, without `.roce`, and titles.
 The first one is opened. The simulator fills the height of the window; set
 `--rs-height` on the element to give it less.
 

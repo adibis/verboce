@@ -15,7 +15,7 @@ import { isBad, NOTES } from "../web/words.js";
 const node = () => ({ append() {}, setAttribute() {}, addEventListener() {}, dataset: {} });
 globalThis.document = { createElement: node, createElementNS: node };
 
-const { instance } = await WebAssembly.instantiate(await readFile(new URL("../zig-out/bin/rnic-sim.wasm", import.meta.url)), {});
+const { instance } = await WebAssembly.instantiate(await readFile(new URL("../zig-out/bin/verboce.wasm", import.meta.url)), {});
 const engine = new Engine(instance.exports);
 
 const programs = {
@@ -90,7 +90,7 @@ for (const [name, source] of Object.entries(programs)) {
   const { states, beats } = check(name, source);
   const whole = check(name, source, [], true).beats;
   assert.equal(beats.reduce((sum, beat) => sum + beat.parts.length, 0), whole.length, `${name}: joining beats loses none`);
-  if (name.endsWith(".rnic")) assert.ok(beats.length <= 40, `${name}: ${beats.length} steps are too many for an example`);
+  if (name.endsWith(".roce")) assert.ok(beats.length <= 40, `${name}: ${beats.length} steps are too many for an example`);
   // Lose what is on the wire at a few moments, as a reader would.
   for (const beat of beats.filter((_, i) => i % 7 === 3)) {
     const state = states[beat.to];
@@ -103,9 +103,9 @@ for (const [name, source] of Object.entries(programs)) {
 
 // PFC frames carry no packet, so losing one must not be told as losing an ACK.
 for (const frame of ["pause", "unpause"]) {
-  const state = engine.record(programs["pause.rnic"], []).find((s) => s.wire.some((f) => f.frame === frame));
+  const state = engine.record(programs["pause.roce"], []).find((s) => s.wire.some((f) => f.frame === frame));
   const loss = { step: state.steps, flight: state.wire.find((f) => f.frame === frame).id };
-  const beat = check(`a lost ${frame}`, programs["pause.rnic"], [loss]).beats.find((b) => b.byHand);
+  const beat = check(`a lost ${frame}`, programs["pause.roce"], [loss]).beats.find((b) => b.byHand);
   assert.match(beat.text, frame === "pause" ? /PFC pause/ : /PFC resume/);
 }
 
@@ -117,7 +117,7 @@ assert.deepEqual([...new Set(listed.map((s) => s.add.split(" ")[0]))].sort(), kn
 const parses = (source) => engine.record(source, [])[0].status !== "invalid";
 const { config } = engine.record("", [])[0];
 for (const s of listed) {
-  for (const [name, source] of [["an empty program", ""], ...Object.entries(programs).filter(([name]) => name.endsWith(".rnic"))]) {
+  for (const [name, source] of [["an empty program", ""], ...Object.entries(programs).filter(([name]) => name.endsWith(".roce"))]) {
     const { text, line } = addStatement(source, s.add);
     assert.ok(parses(text), `${s.add} can be added to ${name}`);
     assert.ok(text.split("\n")[line].startsWith(s.add.split(" ")[0]), `${s.add}: the added line is found in ${name}`);

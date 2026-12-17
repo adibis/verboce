@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 const std = @import("std");
-const completion = @import("rnic_sim").completion;
+const completion = @import("verboce").completion;
 
 const expectEqual = std.testing.expectEqual;
 

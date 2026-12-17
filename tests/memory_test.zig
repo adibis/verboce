@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 const std = @import("std");
-const memory = @import("rnic_sim").memory;
+const memory = @import("verboce").memory;
 
 const expectEqual = std.testing.expectEqual;
 

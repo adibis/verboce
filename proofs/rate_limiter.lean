@@ -6,7 +6,7 @@ import LHL.WP.WPHelpers
 import LHL.WP.WPSoundAndComplete
 import LHL.Interp.Entry
 
-namespace RnicSim.RateLimiter
+namespace Verboce.RateLimiter
 
 open LHL LHL.WP LHL.Interp
 
@@ -97,4 +97,4 @@ theorem rate_ok : Holds spec prog := by
   wp_vc
   all_goals wp_arith
 
-end RnicSim.RateLimiter
+end Verboce.RateLimiter

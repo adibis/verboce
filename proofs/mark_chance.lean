@@ -6,7 +6,7 @@ import LHL.WP.WPHelpers
 import LHL.WP.WPSoundAndComplete
 import LHL.Interp.Entry
 
-namespace RnicSim.MarkChance
+namespace Verboce.MarkChance
 
 open LHL LHL.WP LHL.Interp
 
@@ -96,4 +96,4 @@ theorem mark_ok : Holds spec prog := by
   simp only [hc]
   all_goals omega
 
-end RnicSim.MarkChance
+end Verboce.MarkChance

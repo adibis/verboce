@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 const std = @import("std");
-const rnic = @import("rnic_sim");
+const verboce = @import("verboce");
 const Harness = @import("harness.zig").Harness;
 
 const expectEqual = std.testing.expectEqual;
@@ -223,7 +223,7 @@ test "sequence numbers carry on across the wrap" {
 test "a READ into an address outside memory fails cleanly" {
     const h = try Harness.create(.{}, 1024);
     defer h.destroy();
-    h.a.addr = rnic.memory.size + 5000;
+    h.a.addr = verboce.memory.size + 5000;
     try h.post(.read, 0, 1024);
     try h.settle();
     try h.expectStatus(0, &.{.local_protection_error});

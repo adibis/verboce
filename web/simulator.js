@@ -25,7 +25,7 @@ const names = Object.keys(PANELS);
 const title = (name) => PANELS[name].name ?? name;
 
 export async function mount(root, { base, examples }) {
-  const engine = await Engine.open(new URL("rnic-sim.wasm", base));
+  const engine = await Engine.open(new URL("verboce.wasm", base));
   const reduced = matchMedia("(prefers-reduced-motion: reduce)");
   const narrow = matchMedia("(max-width: 899px)");
   let states = [];
@@ -113,7 +113,7 @@ export async function mount(root, { base, examples }) {
   document.addEventListener("pointerdown", (e) => { if (!more.contains(e.target)) more.open = false; });
 
   async function choose(file) {
-    const response = await fetch(new URL(`examples/${file}.rnic`, base));
+    const response = await fetch(new URL(`examples/${file}.roce`, base));
     if (!response.ok) { problem.textContent = "That example could not be downloaded."; return; }
     editor.value = (await response.text()).trimEnd();
     editor.scrollTop = 0;

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 const std = @import("std");
-const psn = @import("rnic_sim").psn;
+const psn = @import("verboce").psn;
 
 const expectEqual = std.testing.expectEqual;
 

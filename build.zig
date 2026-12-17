@@ -8,7 +8,7 @@ comptime {
     // error. Keep in step with pins.json.
     if (builtin.zig_version.major != 0 or builtin.zig_version.minor != 17) {
         @compileError(std.fmt.comptimePrint(
-            "rnic-sim needs Zig 0.17 (see pins.json); this is {}.{}",
+            "Verboce needs Zig 0.17 (see pins.json); this is {}.{}",
             .{ builtin.zig_version.major, builtin.zig_version.minor },
         ));
     }
@@ -18,7 +18,7 @@ pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
 
-    const core = b.addModule("rnic_sim", .{
+    const core = b.addModule("verboce", .{
         .root_source_file = b.path("src/root.zig"),
         .target = target,
         .optimize = optimize,
@@ -29,10 +29,10 @@ pub fn build(b: *std.Build) void {
         .target = target,
         .optimize = optimize,
     });
-    test_mod.addImport("rnic_sim", core);
+    test_mod.addImport("verboce", core);
     // The programs shown to readers are the ones the tests run.
     for ([_][]const u8{ "write", "lost-packet", "lost-ack", "read", "receiver-not-ready", "refused-key", "small-replay", "congestion", "pause", "overflow", "burst", "fence" }) |name| {
-        test_mod.addAnonymousImport(name, .{ .root_source_file = b.path(b.fmt("examples/{s}.rnic", .{name})) });
+        test_mod.addAnonymousImport(name, .{ .root_source_file = b.path(b.fmt("examples/{s}.roce", .{name})) });
     }
     const run_tests = b.addRunArtifact(b.addTest(.{ .root_module = test_mod }));
     b.step("test", "Run unit tests").dependOn(&run_tests.step);
@@ -44,13 +44,13 @@ pub fn build(b: *std.Build) void {
         .optimize = .ReleaseSmall,
     });
     const wasm = b.addExecutable(.{
-        .name = "rnic-sim",
+        .name = "verboce",
         .root_module = b.createModule(.{
             .root_source_file = b.path("src/wasm.zig"),
             .target = wasm_target,
             // A page downloads this, so it is built small whatever the mode.
             .optimize = .ReleaseSmall,
-            .imports = &.{.{ .name = "rnic_sim", .module = wasm_core }},
+            .imports = &.{.{ .name = "verboce", .module = wasm_core }},
         }),
     });
     wasm.entry = .disabled;

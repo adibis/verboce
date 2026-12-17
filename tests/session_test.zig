@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MIT
 
 const std = @import("std");
-const rnic = @import("rnic_sim");
+const verboce = @import("verboce");
 
-const Session = rnic.session.Session;
+const Session = verboce.session.Session;
 const expectEqual = std.testing.expectEqual;
 const gpa = std.testing.allocator;
 
@@ -174,7 +174,7 @@ test "the examples show what their comments say" {
     var full: u64 = 0;
     while (true) {
         const before = s.sim.now;
-        const blocked = rnic.requester.stall(&s.sim, 0) == .replay_full;
+        const blocked = verboce.requester.stall(&s.sim, 0) == .replay_full;
         if (!s.step()) break;
         if (blocked) full += s.sim.now - before;
     }

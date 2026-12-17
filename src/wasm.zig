@@ -7,9 +7,9 @@
 //! is one session, as there is one page.
 
 const std = @import("std");
-const rnic = @import("rnic_sim");
+const verboce = @import("verboce");
 
-const Session = rnic.session.Session;
+const Session = verboce.session.Session;
 
 /// Raised whenever a call or the JSON changes shape, so that a page and a
 /// module from different releases can tell.
@@ -18,7 +18,7 @@ const interface_version = 2;
 var session: Session = undefined;
 // One byte over the limit, so that a program that is too long arrives as
 // such and is reported instead of being cut short.
-var program: [rnic.session.max_source + 1]u8 = undefined;
+var program: [verboce.session.max_source + 1]u8 = undefined;
 var output: [256 * 1024]u8 = undefined;
 
 export fn sim_version() u32 {
@@ -62,7 +62,7 @@ export fn sim_state() u32 {
     var out = std.Io.Writer.fixed(&output);
     // Every list in the state has a fixed limit, and the buffer is larger
     // than all of them full.
-    rnic.snapshot.write(&session, &out) catch return 0;
+    verboce.snapshot.write(&session, &out) catch return 0;
     return @intCast(out.end);
 }
 
@@ -76,5 +76,5 @@ export fn sim_memory(host: u32) [*]const u8 {
 }
 
 export fn sim_memory_size() u32 {
-    return rnic.memory.size;
+    return verboce.memory.size;
 }
