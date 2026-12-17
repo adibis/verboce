@@ -99,7 +99,7 @@
         "file": "overflow",
         "title": "Neither PFC nor DCQCN: the switch drops",
         "summary": "A small buffer with nothing to protect it. The switch discards what does not fit.",
-        "watch": "The queue climbs to the limit and the switch drops 14 packets. Nothing tells host a. It learns from a NAK much later, and then sends 16 packets again, with them some that had arrived.",
+        "watch": "The queue climbs to the limit and the switch drops 14 packets. Nothing tells host a. It learns from a NAK much later, and then sends 15 packets again, one of which had arrived.",
         "try": [
           { "say": "Let host a have only 8 packets in flight, fewer than the queue can hold. Nothing is lost, and the transfer ends at tick 559 instead of 619.", "lines": { "replay 32": "replay 8" }, "expect": { "dropped": 0, "ticks": 559, "status": "done" } },
           { "say": "Allow no retries. The first loss ends the connection.", "lines": { "retry 7": "retry 0" }, "expect": { "failed": [0], "status": "done" } }
@@ -112,7 +112,7 @@
         "watch": "The queue keeps climbing for a while after XOFF, because host a sends until the pause reaches it. A real pause stops everything at that priority, other connections too, and runs out after a set time unless the switch repeats it.",
         "try": [
           { "say": "Make the cables ten times longer. The pause arrives after host a has sent everything, too late to help.", "add": "latency 100", "expect": { "status": "done", "dropped": 0 } },
-          { "say": "Turn PFC off and give the switch only 8k. It drops 26 packets.", "lines": { "pfc 4k 2k": "buffer 8k\npfc off" }, "expect": { "dropped": 26, "status": "done" } }
+          { "say": "Turn PFC off and give the switch only 8k. It drops 25 packets.", "lines": { "pfc 4k 2k": "buffer 8k\npfc off" }, "expect": { "dropped": 25, "status": "done" } }
         ]
       },
       {

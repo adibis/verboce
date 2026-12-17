@@ -179,7 +179,7 @@ pub const Sim = struct {
             if (what == .everything) if (host.qp.limiter.timer) |at| {
                 best = earlier(best, .{ .at = at, .what = .{ .rate_timer = h } });
             };
-            if (self.ports[i].head_done) |at| best = earlier(best, .{ .at = at, .what = .{ .forward = h } });
+            if (self.ports[i].head_done) |at| best = departFirst(best, .{ .at = at, .what = .{ .forward = h } });
         }
         return best;
     }
@@ -423,6 +423,15 @@ pub const Sim = struct {
         self.trace.add(note);
     }
 };
+
+/// A packet that finishes leaving the switch in the tick the next one
+/// finishes arriving has gone before that one is queued: the next packet
+/// must not find it there, nor be marked or paused for it.
+fn departFirst(best: ?Event, candidate: Event) Event {
+    const b = best orelse return candidate;
+    if (candidate.at == b.at and b.what == .arrival) return candidate;
+    return earlier(best, candidate);
+}
 
 fn earlier(best: ?Event, candidate: Event) Event {
     const b = best orelse return candidate;

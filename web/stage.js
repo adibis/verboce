@@ -253,9 +253,11 @@ export class Stage {
         : of("packet_marked") ? `marks ${of("packet_marked").value}` : of("other_dropped") ? "drops" : "burst";
       inside.append(svg("rect", { x: x + 63, y: y + 5, width: 81, height: 21, rx: 5, class: "rs-pill" }), text(x + 103.5, y + 20, says, "rs-pill-text", "middle"));
     }
-    const queued = after.ports.reduce((sum, port) => sum + port.queue.length, 0);
+    // The first packet in each queue is already going out; only the rest wait.
+    const sending = after.ports.filter((port) => port.queue.length > 0).length;
+    const waiting = after.ports.reduce((sum, port) => sum + port.queue.length, 0) - sending;
     if (this.tanks.length === 0) {
-      if (queued > 0) inside.append(text(x + w / 2, y + h / 2 + 12, `${queued} queued`, "rs-note", "middle"));
+      if (sending > 0) inside.append(text(x + w / 2, y + h / 2 + 12, `${sending} sending${waiting > 0 ? `, ${waiting} waiting` : ""}`, "rs-note", "middle"));
       return inside;
     }
     const levels = this.levels();
