@@ -39,6 +39,8 @@
 .rs :is(button, select, textarea, summary, input, [tabindex]):focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
 .rs-bar, .rs-moves { display: flex; gap: 8px; align-items: center; }
 .rs-bar > select { width: 236px; }
+.rs-home { color: var(--text); white-space: nowrap; text-underline-offset: 3px; }
+.rs-home:hover { color: var(--ink); }
 .rs .rs-strong { width: 84px; background: var(--soft); border: 1.5px solid var(--edge); color: var(--ink); font-weight: 700; }
 .rs-time { position: relative; flex: 1; min-width: 60px; height: 32px; }
 .rs-marks { position: absolute; inset: 0 5px; }
@@ -255,6 +257,7 @@
   .rs { display: flex; flex-direction: column; gap: 10px; height: auto; padding-bottom: 72px; }
   .rs-program { order: 1; }
   .rs-bar { flex-wrap: wrap; }
+  .rs-home { flex-basis: 100%; }
   .rs-bar > select { flex: 1; min-width: 0; width: auto; }
   .rs-time { order: 5; flex-basis: 60%; }
   .rs-moves { position: fixed; inset: auto 0 0; z-index: 3; padding: 10px 12px; background: var(--page); border-top: 1px solid var(--line); }

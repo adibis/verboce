@@ -140,7 +140,10 @@ await mount(document.getElementById("simulator"), {
 
 `base` is the address the copy is served from, ending in a slash. `examples`
 is what the menu offers: groups of file names, without `.roce`, and titles.
-The first one is opened. The simulator fills the height of the window; set
+The first one is opened, or the one named by `start`. With `onChoose`, a
+function, choosing from the menu calls it with the file name instead, so that
+each example can have a page of its own; `home` is then the address of the page
+that lists them. The simulator fills the height of the window; set
 `--rs-height` on the element to give it less.
 
 ## Contributing

@@ -24,7 +24,15 @@ const FIRST = ["CQE", "MR", "Switch", "DCQCN", "PSN", "WQE", "Memory", "Packet"]
 const names = Object.keys(PANELS);
 const title = (name) => PANELS[name].name ?? name;
 
-export async function mount(root, { base, examples }) {
+/**
+ * Puts the simulator in an element.
+ * @param base address its files are served from, ending in a slash
+ * @param examples what the menu offers: [group, [[file, title], ...]]
+ * @param start the example to open, or else the first
+ * @param onChoose called with a file chosen from the menu, in place of opening it here
+ * @param home address of a page that lists the examples
+ */
+export async function mount(root, { base, examples, start = examples[0][1][0][0], onChoose, home }) {
   const engine = await Engine.open(new URL("verboce.wasm", base));
   const reduced = matchMedia("(prefers-reduced-motion: reduce)");
   const narrow = matchMedia("(max-width: 899px)");
@@ -58,7 +66,12 @@ export async function mount(root, { base, examples }) {
   const off = (button, yes) => button.setAttribute("aria-disabled", String(yes));
   const move = (act) => (e) => { if (e.currentTarget.getAttribute("aria-disabled") !== "true") act(); };
   const button = (text, hint, onclick, className) => el("button", { type: "button", title: hint, onclick, class: className }, text);
-  const chooser = el("select", { "aria-label": "Example program", onchange: () => choose(chooser.value) },
+  const chooser = el("select", { "aria-label": "Example program", onchange: () => {
+    if (!onChoose) return choose(chooser.value);
+    const file = chooser.value;
+    chooser.value = start;
+    onChoose(file);
+  } },
     examples.map(([group, list]) => el("optgroup", { label: group }, list.map(([file, name]) => el("option", { value: file }, name)))));
   const backButton = button("Back", "One step back (left arrow)", move(() => { stop(); go(at - 1); }));
   const stepButton = button("Step", "One step forward (right arrow)", move(() => step(at + 1)), "rs-strong");
@@ -94,7 +107,7 @@ export async function mount(root, { base, examples }) {
 
   root.classList.add("rs");
   root.replaceChildren(
-    el("div", { class: "rs-bar" }, chooser, el("div", { class: "rs-moves" }, backButton, stepButton, jumpButton, runButton), el("div", { class: "rs-time" }, marks, slider), count, guideButton, more),
+    el("div", { class: "rs-bar" }, home ? el("a", { class: "rs-home", href: home }, "All examples") : null, chooser, el("div", { class: "rs-moves" }, backButton, stepButton, jumpButton, runButton), el("div", { class: "rs-time" }, marks, slider), count, guideButton, more),
     el("div", { class: "rs-says" }, caption),
     el("div", { class: "rs-drawing" }, el("div", { class: "rs-places", role: "group", "aria-label": "Place" }, places.map(([, b]) => b)), stage.root),
     el("div", { class: "rs-program" }, el("div", { class: "rs-program-head" }, el("h4", {}, "Program"), button("Add a line", "Choose from every statement and setting", () => ask("statements"))), el("div", { class: "rs-code" }, gutter, el("div", { class: "rs-text" }, marker, editor)), problem),
@@ -410,5 +423,6 @@ export async function mount(root, { base, examples }) {
     }).flat(2).filter(Boolean));
   }
 
-  await choose(examples[0][1][0][0]);
+  chooser.value = start;
+  await choose(start);
 }
