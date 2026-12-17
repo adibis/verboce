@@ -67,6 +67,8 @@ export function beatsOf(states, source, every = false) {
     from = null;
   }
   let notified = false;
+  let sending = false;
+  const complaint = [null, null];
   for (const beat of beats) {
     beat.bad = beat.notes.some(isBad);
     beat.parts = [beat];
@@ -78,11 +80,32 @@ export function beatsOf(states, source, every = false) {
     const rates = [beat.from, beat.to].map((i) => states[i].hosts.map((host) => percent(host.limiter.rate)).join());
     const raised = beat.notes.some((n) => n.kind === "rate_raised") && rates[0] !== rates[1];
     beat.key = beat.bad || beat.byHand || beat.lead !== null || raised || beat.notes.some((n) => ["packet_marked", "unpause_sent", "completion_written"].includes(n.kind));
+    for (const n of beat.notes) if (n.kind === "gap_seen" || n.kind === "receive_missing") complaint[n.host] = n.kind === "gap_seen" && states[beat.from].hosts[n.host].qp.complained ? complaint[n.host] : n.kind;
+    beat.complaint = complaint;
+    beat.first = !sending && beat.notes.some((n) => n.kind === "packet_sent" && !REPLIES.has(n.opcode));
+    sending ||= beat.first;
     beat.text = tell(beat, states[beat.from], states[beat.to]);
+    const why = reason(states[beat.from], states[beat.to]);
+    beat.stall = why !== "";
+    if (beat.text.length + why.length <= MAX_TEXT) beat.text += why;
     beat.walks = [walk(beat, states[beat.to])];
     beat.changes = changes(beat, states[beat.from], states[beat.to]);
   }
   return every || beats.length <= SHORT_RUN ? beats : together(beats, states);
+}
+
+/** Why a host that has something to send stops, or may go on again. A reader
+    would otherwise see only that nothing happens. */
+function reason(before, after) {
+  for (const h of [0, 1]) {
+    const [was, is] = [before.hosts[h].qp.waiting, after.hosts[h].qp.waiting];
+    if (was === is || after.hosts[h].qp.state === "failed") continue;
+    const next = (state) => state.hosts[h].sends.find((w) => w.packets_built === 0)?.id;
+    if (is === "fenced") return ` The fence holds WQE ${next(after)} until the READ ends.`;
+    if (was === "fenced") return ` The fence lets WQE ${next(before)} go.`;
+    if (is === "replay_full") return ` The replay buffer is full, so ${name(h)} must wait.`;
+  }
+  return "";
 }
 
 /** What a beat does if it is one of many alike, or null if it is news. */
@@ -113,13 +136,19 @@ function together(beats, states) {
   const known = new Set();
   const joined = [];
   let open = false;
+  // The first time a host must wait is news, and nothing is joined to it.
+  let stalled = false;
   for (const beat of beats) {
     const kind = routine(beat, states);
     beat.routine = kind;
     const group = open ? joined.at(-1) : null;
-    open = kind !== null && known.has(kind);
+    open = kind !== null && known.has(kind) && !(beat.stall && !stalled);
+    stalled ||= beat.stall;
     if (kind !== null) known.add(kind);
-    if (!open || !group || !mixes(group.parts, beat)) {
+    // Packets on either side of a long silence are not told in one breath, or
+    // the waiting would go unseen.
+    const silence = states[beat.to].now - states[beat.from].now > Math.max(20, states[beat.to].config.latency * 1.75);
+    if (!open || !group || silence || !mixes(group.parts, beat)) {
       joined.push(beat);
       continue;
     }
@@ -158,7 +187,7 @@ function tellAll(parts, states) {
     const marked = list.filter((p) => p.notes.some((n) => n.kind === "congestion_seen")).length;
     const ce = marked === 0 ? "" : marked === psns.length ? (marked === 1 ? " (marked CE)" : marked === 2 ? " (both marked CE)" : " (all marked CE)") : ` (${marked} marked CE)`;
     if (kind === "drop") return `The switch has no room for ${which}.`;
-    if (kind === "send") return `${me} sends ${which}.`;
+    if (kind === "send") return `${me} sends ${which}.${states[to].wire.some((f) => f.frame === "pause" && f.from === 1 - place) ? " The pause has not reached it yet." : ""}`;
     if (kind === "resend") return `${me} resends ${which}.`;
     if (kind === "late") return `${me} drops ${which}: it still waits for PSN ${states[to].hosts[place].qp.expected_psn}.`;
     const wrote = all.filter((n) => n.kind === "payload_written").reduce((sum, n) => sum + n.bytes, 0);
@@ -199,12 +228,14 @@ function outcome(notes) {
   const flushed = written.filter((n) => n.status === "flushed").length;
   const parts = [...good, ...bad];
   if (flushed > 0) parts.push(`${plural(flushed, `${bad.length > 0 ? "later " : ""}WQE`)} ${flushed === 1 ? "is" : "are"} flushed`);
-  return parts.length > 0 ? `${list(parts)}.` : "";
+  // A failure's name would run into what follows it.
+  return parts.length === 0 ? "" : bad.length > 0 ? `${parts.join(". ")}.` : `${list(parts)}.`;
 }
 
 function tell(beat, before, after) {
   const { notes } = beat;
   const of = (kind) => notes.find((n) => n.kind === kind);
+  if (beat.setup?.every((s) => s.startsWith("wait"))) return `The program waits ${beat.setup.map((s) => plural(Number(s.split(/\s+/)[1]), "tick")).join(", then ")} before its next line.`;
   if (beat.setup) return `The program ${list([...new Set(beat.setup.map((s) => DOES[s.split(/\s/)[0]] ?? "changes a setting"))])}.`;
   const h = notes[0].host;
   const me = `Host ${HOSTS[h]}`;
@@ -226,7 +257,7 @@ function tell(beat, before, after) {
     return `You lose the PFC resume on its way to ${peer}.${held ? " Nothing else releases that port here; a real pause would run out." : ""}`;
   }
   if (beat.byHand) return `You lose ${called(of("packet_lost"))} from ${name(h)}. Neither host knows yet.`;
-  if (of("work_posted")) return `${me}'s software posts WQE ${notes[0].value} and rings the doorbell. ${qp.state === "failed" ? "The QP is in its error state, so the WQE is flushed at once." : "None of it has left the host yet."}`;
+  if (of("work_posted")) return `${me}'s software posts a work request, WQE ${notes[0].value}, and rings the NIC's doorbell. ${qp.state === "failed" ? "The QP is in its error state, so the WQE is flushed at once." : "None of it has left the host yet."}`;
   if (of("receive_posted")) return `${me}'s software posts receive WQE ${notes[0].value}. ${qp.state === "failed" ? "The QP is in its error state, so it is flushed at once." : "One SEND, or one WRITE with immediate, will use it up."}`;
   if (of("completion_polled")) return `${me}'s software takes the CQE of WQE ${notes[0].value} from the queue: ${STATUSES[notes[0].status]}.`;
   if (of("other_dropped")) return `Other hosts send to ${name(h)} at once, more than the switch can hold. It drops ${notes.filter((n) => n.kind === "other_dropped").length} of their packets.`;
@@ -242,7 +273,7 @@ function tell(beat, before, after) {
     const step = speed(before) === speed(after) ? `takes a step up, but is still ${speed(after)}` : `goes from ${speed(before)} to ${speed(after)}`;
     return sent ? `${me} sends ${called(sent)}${of("packet_lost") ? ", and the cable loses it" : ""}. It fills the byte counter, so the rate ${step}.` : `${me}'s rate timer runs out with no further CNP. Its rate ${step}.`;
   }
-  if (of("timer_expired")) return `${me} has heard nothing about PSN ${of("timer_expired").value}, and its retry timer expires${failed ? ", with no retry left" : ""}. ${failed ? ending : `It goes back to that PSN. Retries left: ${qp.retries_left} of ${after.config.retries}.`}`;
+  if (of("timer_expired")) return `${me} has heard nothing about PSN ${of("timer_expired").value}${failed ? "" : ` for ${after.config.timeout} ticks`}, and its retry timer expires${failed ? ", with no retry left" : ""}. ${failed ? ending : `It goes back to that PSN. Retries left: ${qp.retries_left} of ${after.config.retries}.`}`;
   if (of("packet_lost")) return `${me} ${sent.kind === "packet_resent" ? "resends" : "sends"} ${called(sent)}, and the cable loses it. Neither host knows yet.`;
 
   if (arrived) {
@@ -252,11 +283,11 @@ function tell(beat, before, after) {
     const answered = sent?.opcode === "acknowledge";
     const marked = of("congestion_seen") ? ` It carries a CE mark${sent?.opcode === "congestion_notification" ? `, so ${name(h)} sends a CNP` : ""}.` : "";
     if (of("gap_seen")) {
-      if (before.hosts[h].qp.complained) return `${me} drops PSN ${psn} too. It still waits for PSN ${qp.expected_psn}, and one NAK is enough.${marked}`;
+      if (before.hosts[h].qp.complained) return `${me} drops PSN ${psn} too. It still waits for PSN ${qp.expected_psn}, and ${beat.complaint[h] === "receive_missing" ? "its RNR NAK covers this one" : "one NAK is enough"}.${marked}`;
       return `${me} expected PSN ${qp.expected_psn} but got ${psn}. It drops the packet and ${answered ? "answers with" : "owes"} one NAK.${marked}`;
     }
     if (of("receive_missing")) return `PSN ${psn} ${arrived.opcode.startsWith("send") ? "is a SEND" : "carries an immediate"}, and ${name(h)} has no receive posted for it. ${answered ? "An RNR NAK asks" : "It owes"} ${peer} ${answered ? "to try later" : "an RNR NAK"}.${marked}`;
-    if (of("duplicate_seen")) return arrived.opcode === "read_request" ? `${me} has answered PSN ${psn} before. A READ can be repeated, so it will answer again if the key still allows it.${marked}` : `${me} already has PSN ${psn}. It writes nothing and ${answered ? "repeats" : "will repeat"} its ACK.${marked}`;
+    if (of("duplicate_seen")) return arrived.opcode === "read_request" ? `${me} has answered PSN ${psn} before. A READ can be repeated, so it will answer again.${marked}` : `${me} already has PSN ${psn}. It writes nothing and ${answered ? "repeats" : "will repeat"} its ACK.${marked}`;
     if (refused) return `${me} refuses ${refused.use.startsWith("remote") ? "rkey" : "lkey"} ${hex(refused.value)}: ${VIOLATIONS[refused.violation]}. ${sent?.opcode === "acknowledge" ? "It answers with a NAK. " : ""}${ending}`;
     if (arrived.opcode === "acknowledge") {
       const ack = arrived.syndrome === "ack";
@@ -270,12 +301,12 @@ function tell(beat, before, after) {
         if (failed) return `${frees} ${ending}`;
         if (freed === 0) return `${frees} READ data from PSN ${qp.oldest_unacked} is still missing.`;
         const done = outcome(notes);
-        return done ? `${frees} ${done.slice(0, -1)}, so ${name(h)} writes its CQE.` : frees;
+        return done ? `${frees} ${done.slice(0, -1)}, so ${name(h)} writes a completion (CQE).` : frees;
       }
       const naked = SYNDROMES[arrived.syndrome][1];
       if (failed) return `${naked}: ${arrived.syndrome === "receiver_not_ready" || arrived.syndrome === "sequence_error" ? "no retry is left" : "a retry cannot cure this"}. ${ending}`;
       if (!back) return `${naked}, PSN ${psn}. ${me} is already resending, so nothing changes.`;
-      if (arrived.syndrome === "receiver_not_ready") return `${Peer} had no receive posted. ${me} backs off until tick ${qp.wait_until}, then resends from PSN ${back.value}.`;
+      if (arrived.syndrome === "receiver_not_ready") return `${Peer} had no receive posted, and its NAK also says how long to wait. ${me} holds off until tick ${qp.wait_until}, then resends from PSN ${back.value}.`;
       return `The NAK tells ${name(h)} that everything before PSN ${back.value} arrived. It will resend from there.`;
     }
     if (isReadData(arrived.opcode)) {
@@ -300,9 +331,11 @@ function tell(beat, before, after) {
     const start = beat.waited ? "The back-off is over. " : "";
     if (sent.opcode === "congestion_notification") return `${me} owes a CNP for the CE marks it has seen, and may now send one.`;
     if (sent.opcode === "acknowledge") return `${me} answers: ${SYNDROMES[sent.syndrome][1]}, PSN ${sent.value}.`;
-    if (sent.opcode === "read_request") return sent.kind === "packet_resent" ? `${start}${me} asks again, only for the data from PSN ${sent.value} on.` : `${me} sends one READ request. It carries no data, only the address, the rkey and the length.`;
+    if (sent.opcode === "read_request") return sent.kind === "packet_resent" ? `${start}${me} asks again${before.hosts[h].replay.some((e) => e.psn === sent.value) ? "" : ", only"} for the data from PSN ${sent.value} on.` : `${me} sends one READ request. It carries no data, only the address, the rkey and the length.`;
     if (isReadData(sent.opcode)) return `${me}'s NIC reads ${bytes(sent.bytes)} and answers with PSN ${sent.value}.`;
-    return sent.kind === "packet_resent" ? `${start}${me} resends PSN ${sent.value} with ${bytes(sent.bytes)} from the same place in memory.` : `${me} sends PSN ${sent.value} with ${bytes(sent.bytes)}. A replay entry stays until it is acknowledged.`;
+    if (sent.kind === "packet_resent") return `${start}${me} resends PSN ${sent.value} with ${bytes(sent.bytes)} from the same place in memory.`;
+    if (beat.first) return `${me} sends its first packet: sequence number (PSN) ${sent.value}, ${bytes(sent.bytes)}. A replay entry remembers it until an ACK comes.`;
+    return `${me} sends PSN ${sent.value} with ${bytes(sent.bytes)}.`;
   }
   return notes.slice(0, 2).map(noteText).join(" ");
 }
