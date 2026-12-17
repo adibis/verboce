@@ -14,6 +14,16 @@
         ]
       },
       {
+        "file": "send",
+        "title": "One SEND",
+        "summary": "The data goes where host b's software says, not where host a says.",
+        "watch": "Host b posts a receive before the SEND arrives. The SEND names no address on host b: its packets fill that receive in order, and the last one gives host b a completion with the length that arrived. Host a's completion still waits for the ACK.",
+        "try": [
+          { "say": "Post a receive of 1024 bytes. The message does not fit, so host b's receive ends in a length error, host a's SEND in a remote invalid request, and both QPs fail.", "lines": { "recv b.inbox": "recv b.inbox 1024" }, "expect": { "status": "done", "failed": [0, 1] } },
+          { "say": "Take the receive away. Host b refuses the SEND until host a runs out of retries.", "lines": { "recv b.inbox": null, "poll b": null }, "expect": { "status": "done", "failed": [0] } }
+        ]
+      },
+      {
         "file": "immediate",
         "title": "Telling the other side",
         "summary": "A plain WRITE is silent. This one carries a number, and host b's software hears of it.",

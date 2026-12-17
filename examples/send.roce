@@ -1,0 +1,13 @@
+# One SEND. Host b's software
+# picks where the data lands, by
+# posting a receive before it.
+mtu 1024
+
+reg  a.src 4096
+reg  b.inbox 4096
+fill a.src count
+
+recv b.inbox
+send a.src
+poll b
+poll a

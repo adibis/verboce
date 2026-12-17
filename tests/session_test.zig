@@ -101,6 +101,7 @@ const examples = .{
     @embedFile("small-replay"),
     @embedFile("immediate"),
     @embedFile("headroom"),
+    @embedFile("send"),
 };
 
 test "every example runs to its end" {
@@ -161,6 +162,15 @@ test "the examples show what their comments say" {
     s.load(@embedFile("read"));
     try finish(s);
     try expectEqual(6, s.sim.hosts[1].qp.counters.packets_sent);
+
+    s.load(@embedFile("send"));
+    var received: ?u32 = null;
+    while (s.step()) {
+        for (s.sim.trace.slice()) |n| if (n.kind == .completion_written and n.host == 1) {
+            received = n.bytes;
+        };
+    }
+    try expectEqual(4096, received.?);
 
     s.load(@embedFile("receiver-not-ready"));
     var waited = false;
