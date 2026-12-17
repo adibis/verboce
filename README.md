@@ -140,8 +140,9 @@ await mount(document.getElementById("simulator"), {
 offers what `examples/examples.json` lists, with the text shown beside each
 example. The first one is opened, or the one named by `start`. With `onChoose`, a
 function, choosing from the menu calls it with the file name instead, so that
-each example can have a page of its own; `home` is then the address of the page
-that lists them. The simulator fills the height of the window; set
+each example can have a page of its own. `links` then lists further reading
+for it, each a `title` and an `href`, and `home` is the address of the page
+that lists the examples. The simulator fills the height of the window; set
 `--rs-height` on the element to give it less.
 
 ## Contributing

@@ -29,9 +29,10 @@ const title = (name) => PANELS[name].name ?? name;
  * @param base address its files are served from, ending in a slash
  * @param start the example to open, or else the first
  * @param onChoose called with a file chosen from the menu, in place of opening it here
+ * @param links further reading for that example, as { title, href }
  * @param home address of a page that lists the examples
  */
-export async function mount(root, { base, start, onChoose, home }) {
+export async function mount(root, { base, start, onChoose, links = [], home }) {
   const [engine, groups] = await Promise.all([Engine.open(new URL("verboce.wasm", base)), fetch(new URL("examples/examples.json", base)).then((r) => r.json())]);
   const examples = new Map(groups.flatMap((group) => group.examples).map((example) => [example.file, example]));
   start ??= [...examples.keys()][0];
@@ -429,8 +430,8 @@ export async function mount(root, { base, start, onChoose, home }) {
   function renderState({ pulse = false, quiet = false } = {}) {
     const beat = quiet ? undefined : beats[at - 1];
     const found = beat?.changes ?? {};
-    const start = quiet ? beats[at - 1].from : 0;
-    const after = states[beat?.to ?? start];
+    const origin = quiet ? beats[at - 1].from : 0;
+    const after = states[beat?.to ?? origin];
     names.forEach((name, i) => {
       const where = Object.entries(found[name] ?? {});
       const fault = where.some(([, how]) => how === "fault");
@@ -450,17 +451,19 @@ export async function mount(root, { base, start, onChoose, home }) {
     const reads = states.at(-1).hosts.some((s) => s.counters.notifications_sent > 0);
     const notified = reads ? [0, 1].find((h) => states.at(-1).hosts[h].limiter.cuts > 0) ?? from : from;
     const sent = beat?.notes.findLast((n) => ["packet_sent", "packet_resent", "pause_sent", "unpause_sent"].includes(n.kind))?.flight;
-    // What a list may fill below the PSN strip, at 21 pixels a row.
+    // What a list may fill below the PSN strip, at 21 pixels a row when the
+    // page's root font is 16.
+    const unit = parseFloat(getComputedStyle(document.documentElement).fontSize) / 16;
     const changed = states.length > 0 && editor.value !== original.source;
     const first = changed ? beats.findIndex((b, i) => b.text !== original.texts[i]) : -1;
-    const room = narrow.matches ? 0 : body.parentElement.clientHeight - 136;
+    const room = narrow.matches ? 0 : body.parentElement.clientHeight / unit - 136;
     refill(body, ...PANELS[panel].draw({
-      note, original: changed ? original.results : null, onTry: attempt, onUndo: () => attempt(null), onDifference: first >= 0 ? () => { stop(); go(first + 1); } : null,
+      note, links: note?.file === start ? links : [], original: changed ? original.results : null, onTry: attempt, onUndo: () => attempt(null), onDifference: first >= 0 ? () => { stop(); go(first + 1); } : null,
       differs: changed && panel === "About" && after.status !== "invalid" ? [...contents()].filter(([name, bytes]) => original.memory.has(name) && original.memory.get(name) !== bytes).map(([name]) => name) : [],
-      engine, states, before: states[beat?.from ?? start], after, beat, h: host, upTo: beat?.to ?? start, narrow: narrow.matches,
+      engine, states, before: states[beat?.from ?? origin], after, beat, h: host, upTo: beat?.to ?? origin, narrow: narrow.matches,
       from: panel === "DCQCN" ? notified : from,
       to: tanks.length === 1 ? tanks[0] : Number(Object.keys(found.Switch ?? {})[0] ?? 1 - from),
-      lost: missing(beats, quiet ? at - 1 : at, states), rows: Math.max(4, Math.floor(room / 21)), packetId: beat?.byHand ? beat.notes[0].flight : chosen ?? sent ?? null, onLose: lose, onRestore: restore, laterLosses: losses.length > (states[beat?.to ?? start].losses ?? 0),
+      lost: missing(beats, quiet ? at - 1 : at, states), rows: Math.max(4, Math.floor(room / 21)), packetId: beat?.byHand ? beat.notes[0].flight : chosen ?? sent ?? null, onLose: lose, onRestore: restore, laterLosses: losses.length > (states[beat?.to ?? origin].losses ?? 0),
       view: { page, turn: (n) => { page = n; renderState(); }, header, choose: (name) => { header = name; renderState(); } },
     }).flat(2).filter(Boolean));
   }

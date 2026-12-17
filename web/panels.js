@@ -270,7 +270,7 @@ export function results(states) {
 }
 
 /** What to look for, what to change, and how the changed run compares. */
-function about({ note, states, original, differs, onTry, onUndo, onDifference }) {
+function about({ note, links = [], states, original, differs, onTry, onUndo, onDifference }) {
   const now = results(states);
   const was = original ?? now;
   const always = ["ends at tick", "packets sent"];
@@ -281,6 +281,8 @@ function about({ note, states, original, differs, onTry, onUndo, onDifference })
     column("The whole run", original ? "as written → as changed" : null,
       rows.map((name) => row(name, now[name], was[name])),
       (differs ?? []).map((name) => row(`${name} ends up`, "different", "as written", true)),
+      // A changed run has more rows to show, and the reader is past the reading.
+      !original && links.length > 0 && [heading("Read more"), el("ul", { class: "rs-links" }, links.map(({ title, href }) => el("li", {}, el("a", { href }, title))))],
       original && el("div", { class: "rs-after" }, onDifference && el("button", { type: "button", "data-key": "difference", onclick: onDifference }, "Go to the first difference"), el("button", { type: "button", "data-key": "undo", onclick: onUndo }, "Undo"))))];
 }
 
