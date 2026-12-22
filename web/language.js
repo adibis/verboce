@@ -86,6 +86,14 @@ function insert(lines, statement) {
 /** Adds a statement where it belongs, with the names this program uses, and
     the regions it needs if there are none. Returns the new text and the index
     of the added line. */
+const KNOWN = new Set(STATEMENTS.flatMap(([, , list]) => list.map((s) => words(s.form)[0])));
+
+/** The kinds of statement a program uses, sorted: only words the language
+    knows, so whatever else a reader types never leaves the page. */
+export function verbs(source) {
+  return [...new Set(source.split("\n").map((line) => words(line)[0]).filter((verb) => KNOWN.has(verb)))].sort();
+}
+
 export function addStatement(source, statement) {
   const lines = source.trim() === "" ? [] : source.split("\n");
   const regions = lines.map(words).filter(([verb]) => verb === "reg").map(([, name, , ...rights]) => ({ name, rights }));

@@ -6,7 +6,7 @@
 import assert from "node:assert/strict";
 import { readdir, readFile } from "node:fs/promises";
 import { Engine } from "../web/engine.js";
-import { addStatement, change, STATEMENTS } from "../web/language.js";
+import { addStatement, change, STATEMENTS, verbs } from "../web/language.js";
 import { PANELS } from "../web/panels.js";
 import { beatsOf, BLOCK_RESTS, BLOCK_VALUES, MAX_TEXT, missing, tally } from "../web/story.js";
 import { isBad, NOTES } from "../web/words.js";
@@ -14,6 +14,10 @@ import { isBad, NOTES } from "../web/words.js";
 // The panels build elements. Nothing here looks at them.
 const node = () => ({ append() {}, setAttribute() {}, addEventListener() {}, dataset: {} });
 globalThis.document = { createElement: node, createElementNS: node };
+
+// What a page may count of a reader's program: the statements it knows,
+// never other words or the comments.
+assert.deepEqual(verbs("# Ada Lovelace\nreg a.s 64\nsend a.s # Ada\nAda wrote this\nreg b.d 64\npoll a"), ["poll", "reg", "send"]);
 
 const { instance } = await WebAssembly.instantiate(await readFile(new URL("../zig-out/bin/verboce.wasm", import.meta.url)), {});
 const engine = new Engine(instance.exports);

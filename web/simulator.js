@@ -7,7 +7,7 @@
 import { el, refill } from "./elements.js";
 import { Engine } from "./engine.js";
 import { guide } from "./guide.js";
-import { addStatement, change } from "./language.js";
+import { addStatement, change, verbs } from "./language.js";
 import { PANELS, results } from "./panels.js";
 import { Stage } from "./stage.js";
 import { beatsOf, missing, tally } from "./story.js";
@@ -15,6 +15,11 @@ import { HOSTS, isBad } from "./words.js";
 
 const TEMPOS = { Slow: 1.8, Normal: 1, Fast: 0.4 };
 const HOLD_MS = 800;
+// A changed program is counted once the reader has paused this long, so
+// that typing one line is not a dozen programs; and no more than so many
+// a visit.
+const SETTLE_MS = 2000;
+const MOST_PROGRAMS = 20;
 // Steps closer together than this come from a reader in a hurry.
 const HURRY_MS = 1500;
 // Between a block turning solid and the packet it made leaving the port.
@@ -31,8 +36,11 @@ const title = (name) => PANELS[name].name ?? name;
  * @param onChoose called with a file chosen from the menu, in place of opening it here
  * @param links further reading for that example, as { title, href }
  * @param home address of a page that lists the examples
+ * @param onEvent called with a name and details when a reader does something
+ *   worth counting, for the page to pass to its analytics; the simulator
+ *   itself sends nothing anywhere
  */
-export async function mount(root, { base, start, onChoose, links = [], home }) {
+export async function mount(root, { base, start, onChoose, links = [], home, onEvent }) {
   const [engine, groups] = await Promise.all([Engine.open(new URL("verboce.wasm", base)), fetch(new URL("examples/examples.json", base)).then((r) => r.json())]);
   const examples = new Map(groups.flatMap((group) => group.examples).map((example) => [example.file, example]));
   start ??= [...examples.keys()][0];
@@ -65,6 +73,27 @@ export async function mount(root, { base, start, onChoose, links = [], home }) {
   let playing = false;
   let hurried = false;
   let stepped = 0;
+  // What to count. Most things count once per example a visit, so that a
+  // reader stepping back and forth is one reader; key says what once means.
+  const told = new Set();
+  let changedBy = "edit";
+  let settling;
+  const programs = new Set();
+  const tell = (name, details = {}, key = name) => {
+    const example = note?.file ?? null;
+    const once = key && `${key} ${example}`;
+    if (!onEvent || (once && told.has(once))) return;
+    if (once) told.add(once);
+    try { onEvent(name, { example, ...details }); } catch { /* the page's own fault, not the run's */ }
+  };
+  /** A changed program that ran, by what it used and how it ended; never its text. */
+  const tellProgram = () => {
+    const text = editor.value;
+    if (text === original.source || programs.has(text) || programs.size >= MOST_PROGRAMS) return;
+    programs.add(text);
+    const lines = text.split("\n").filter((line) => line.split("#")[0].trim()).length;
+    tell("vb_custom_run", { status: states.at(-1)?.status ?? "invalid", statements: verbs(text).join(","), lines, how: changedBy }, null);
+  };
 
   // A button that cannot act stays focusable, so that a reader who reaches the
   // end by keyboard can still go back.
@@ -79,14 +108,14 @@ export async function mount(root, { base, start, onChoose, links = [], home }) {
   } },
     groups.map((group) => el("optgroup", { label: group.name }, group.examples.map((example) => el("option", { value: example.file }, example.title)))));
   const backButton = button("Back", "One step back (left arrow)", move(() => { stop(); go(at - 1); }));
-  const stepButton = button("Step", "One step forward (right arrow)", move(() => step(at + 1)), "rs-strong");
-  const jumpButton = button("Jump", "On to the next fault, mark, rate change or completion", move(() => step(next() + 1)));
-  const runButton = button("Run", "Play the steps, stopping at each new kind of fault", move(() => (running ? stop() : run())));
+  const stepButton = button("Step", "One step forward (right arrow)", move(() => { tell("vb_play", { how: "step" }); step(at + 1); }), "rs-strong");
+  const jumpButton = button("Jump", "On to the next fault, mark, rate change or completion", move(() => { tell("vb_play", { how: "jump" }); step(next() + 1); }));
+  const runButton = button("Run", "Play the steps, stopping at each new kind of fault", move(() => (running ? stop() : (tell("vb_play", { how: "run" }), run()))));
   const marks = el("div", { class: "rs-marks", "aria-hidden": "true" });
-  const slider = el("input", { type: "range", min: 0, step: 1, "aria-label": "Position in the run", oninput: () => { const to = Number(slider.value); stop(); go(to); } });
+  const slider = el("input", { type: "range", min: 0, step: 1, "aria-label": "Position in the run", oninput: () => { tell("vb_play", { how: "slider" }); const to = Number(slider.value); stop(); go(to); } });
   const count = el("output", { class: "rs-count" });
   const help = guide(engine.record("", [])[0].config, add);
-  const ask = (tab) => { stop(); more.open = false; help.open(tab); };
+  const ask = (tab) => { stop(); more.open = false; tell("vb_guide", { tab }, `guide ${tab}`); help.open(tab); };
   const guideButton = button("Guide", "How to use this, every statement, and what the picture means (question mark)", () => ask("start"));
   const toggle = (name, change) => el("label", {}, name, el("input", { type: "checkbox", onchange: (e) => { stop(); change(e.target.checked); } }));
   const more = el("details", { class: "rs-more" }, el("summary", { title: "Speed, and how much to show" }, "View"), el("div", {},
@@ -138,10 +167,12 @@ export async function mount(root, { base, start, onChoose, links = [], home }) {
     original = { source: editor.value };
     editor.scrollTop = 0;
     load();
+    tell("vb_open");
   }
 
   let typing;
   function edited() {
+    changedBy = "edit";
     clearTimeout(typing);
     renderProgram();
     typing = setTimeout(load, 150);
@@ -150,7 +181,10 @@ export async function mount(root, { base, start, onChoose, links = [], home }) {
   /** Makes a suggested change to the example as it was written, so that one
       suggestion does not pile up on another. */
   function attempt(suggestion) {
+    if (suggestion) tell("vb_try", { index: note.try.indexOf(suggestion) }, `try ${note.try.indexOf(suggestion)}`);
     replace(suggestion ? change(original.source, suggestion) : original.source);
+    // After replace, whose input event says the reader typed it.
+    changedBy = "try";
     load();
   }
 
@@ -165,8 +199,10 @@ export async function mount(root, { base, start, onChoose, links = [], home }) {
 
   /** Puts a statement from the guide into the program, as if it were typed. */
   function add(statement) {
+    tell("vb_add_statement", { statement: statement.split(" ")[0] }, null);
     const { text, line } = addStatement(editor.value, statement);
     replace(text);
+    changedBy = "guide";
     editor.focus();
     load();
     const start = text.split("\n").slice(0, line).join("\n").length + (line > 0 ? 1 : 0);
@@ -182,6 +218,8 @@ export async function mount(root, { base, start, onChoose, links = [], home }) {
     host = 0;
     record();
     if (editor.value === original.source) Object.assign(original, { results: results(states), texts: beats.map((beat) => beat.text), memory: contents() });
+    clearTimeout(settling);
+    if (onEvent) settling = setTimeout(tellProgram, SETTLE_MS);
     go(0);
   }
 
@@ -238,6 +276,7 @@ export async function mount(root, { base, start, onChoose, links = [], home }) {
   }
 
   function lose(flight) {
+    tell("vb_lose_packet");
     stop();
     const state = states[beats[at - 1]?.to ?? 0];
     losses = [...losses.slice(0, state.losses), { step: state.steps, flight: flight.id }];
@@ -254,6 +293,10 @@ export async function mount(root, { base, start, onChoose, links = [], home }) {
     const mine = ++generation;
     const fresh = target !== at;
     at = Math.max(0, Math.min(beats.length, target));
+    if (at > 0 && at === beats.length) {
+      const changed = editor.value !== original.source;
+      tell("vb_finish", { changed }, `finish ${changed}`);
+    }
     const beat = beats[at - 1];
     const after = states[beat?.to ?? 0];
     const before = states[beat?.from ?? 0];
